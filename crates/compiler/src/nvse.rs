@@ -78,7 +78,10 @@ fn starts_operand(tok: Option<&Tok>) -> bool {
 }
 
 fn number(text: &str) -> R<Vec<u8>> {
-    let v: f64 = text.parse().map_err(|_| format!("bad number {text}"))?;
+    let v: f64 = match radix_literal(text) {
+        Some(v) => v as f64,
+        None => text.parse().map_err(|_| format!("bad number {text}"))?,
+    };
     let mut out = Vec::new();
     if v.floor() != v || v < 0.0 || v > u32::MAX as f64 {
         out.push(b'Z');
@@ -94,6 +97,19 @@ fn number(text: &str) -> R<Vec<u8>> {
         out.extend_from_slice(&(v as u32).to_le_bytes());
     }
     Ok(out)
+}
+
+/// A number written in hex or binary (`0x1059`, `0b100`): its value.
+pub(crate) fn radix_literal(text: &str) -> Option<u64> {
+    let lower = text.to_ascii_lowercase();
+    let (digits, radix) = if let Some(d) = lower.strip_prefix("0x") {
+        (d, 16)
+    } else if let Some(d) = lower.strip_prefix("0b") {
+        (d, 2)
+    } else {
+        return None;
+    };
+    u64::from_str_radix(digits, radix).ok()
 }
 
 /// Prefix an argument with its length (the length counts its own two bytes).
@@ -368,6 +384,8 @@ impl Compiler<'_> {
         *pos += 1;
         match &tok {
             Tok::Num(n) => number(n),
+            // `0x1059`, `0b100` lex as names; they are numbers
+            Tok::Ident(n) if radix_literal(n).is_some() && self.var(n).is_none() => number(n),
             Tok::Str(s) => {
                 let mut out = vec![b'S'];
                 push_u16(&mut out, len16(s.len())?);

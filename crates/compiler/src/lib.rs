@@ -1048,6 +1048,11 @@ impl Compiler<'_> {
                 {
                     *pos += 1;
                 }
+                // `$sText`: a string variable's text
+                Some(Tok::Op(o)) if o == "$" && matches!(t.get(*pos + 1), Some(Tok::Ident(_))) => {
+                    args.push(&t[*pos..*pos + 2]);
+                    *pos += 2;
+                }
                 // a negative number
                 Some(Tok::Op(o)) if o == "-" && matches!(t.get(*pos + 1), Some(Tok::Num(_))) => {
                     args.push(&t[*pos..*pos + 2]);
@@ -1091,6 +1096,11 @@ fn split_args(t: &[Tok]) -> R<Vec<Vec<Tok>>> {
             // the GECK's argument parser treats a colon as a separator, like a comma
             // (`ShowMessage SomeMSG:` with a typo for `;`)
             Tok::Op(o) if o == "," || o == ":" => i += 1,
+            // `SetName $sText rForm`: a string variable's text, written as `$sText`
+            Tok::Op(o) if o == "$" && matches!(t.get(i + 1), Some(Tok::Ident(_))) => {
+                args.push(vec![t[i].clone(), t[i + 1].clone()]);
+                i += 2;
+            }
             Tok::Op(o) if o == "(" => {
                 let end = nvse::matching_paren(t, i)?;
                 args.push(t[i..=end].to_vec());

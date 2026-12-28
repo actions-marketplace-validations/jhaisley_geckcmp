@@ -606,3 +606,22 @@ fn eval_takes_a_whole_expression() {
         code("short x\r\neval x := 5")
     );
 }
+
+#[test]
+fn string_variable_argument_is_written_as_text() {
+    // `$sv` for a string parameter: its text, length then bytes
+    let c = code("string_var sv\r\nref x\r\nset x to TestLookup $sv");
+    assert!(has(&c, &[3, 0, b'$', b's', b'v']), "{c:02x?}");
+}
+
+#[test]
+fn hex_and_binary_literals_are_numbers() {
+    assert_eq!(
+        code("short x\r\nlet x := 0b100"),
+        code("short x\r\nlet x := 4")
+    );
+    assert_eq!(
+        code("short x\r\nlet x := 0x1059"),
+        code("short x\r\nlet x := 4185")
+    );
+}
