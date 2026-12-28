@@ -102,12 +102,9 @@ fn number(text: &str) -> R<Vec<u8>> {
 /// A number written in hex or binary (`0x1059`, `0b100`): its value.
 pub(crate) fn radix_literal(text: &str) -> Option<u64> {
     let lower = text.to_ascii_lowercase();
-    let (digits, radix) = if let Some(d) = lower.strip_prefix("0x") {
-        (d, 16)
-    } else if let Some(d) = lower.strip_prefix("0b") {
-        (d, 2)
-    } else {
-        return None;
+    let (digits, radix) = match lower.strip_prefix("0x") {
+        Some(d) => (d, 16),
+        None => (lower.strip_prefix("0b")?, 2),
     };
     u64::from_str_radix(digits, radix).ok()
 }

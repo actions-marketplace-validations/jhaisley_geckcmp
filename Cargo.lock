@@ -176,7 +176,6 @@ name = "geckcmp-tables"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "geckcmp-esp",
  "serde",
  "serde_json",
  "windows-sys 0.59.0",
