@@ -1,7 +1,7 @@
 //! Turn compiled output into a script record's subrecords, keeping what the GECK keeps.
 
 use crate::env::{record_vars, Env};
-use crate::{compile, Compiled, Prior, RefEntry, VarKind};
+use crate::{compile, Compiled, Prior, RefEntry};
 use geckcmp_esp::{Record, Subrecord};
 
 fn u32le(b: &[u8], at: usize) -> u32 {
@@ -21,7 +21,7 @@ pub fn prior_of(subs: &[Subrecord], rec: &Record) -> Prior {
         vars: record_vars(rec)
             .unwrap_or_default()
             .into_iter()
-            .map(|v| (v.name, v.index))
+            .map(|v| (v.name, v.index, v.type_byte))
             .collect(),
         last_index: u32le(&schr, 12),
         refs: subs
@@ -72,7 +72,7 @@ pub fn script_subrecords(old: &[Subrecord], source: &str, out: &Compiled) -> Vec
     for v in &out.vars {
         let mut slsd = vec![0u8; 24];
         slsd[..4].copy_from_slice(&v.index.to_le_bytes());
-        slsd[16] = u8::from(v.kind == VarKind::Int);
+        slsd[16] = v.type_byte;
         subs.push(Subrecord::new(b"SLSD", slsd));
         let mut name = v.name.as_bytes().to_vec();
         name.push(0);

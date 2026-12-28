@@ -120,6 +120,7 @@ impl Compiler<'_> {
 
     /// `while`/`foreach`: opcode, u32 jump target (patched at `loop`), version 1, expression.
     pub(crate) fn loop_start(&mut self, head: &str, t: &[Tok]) -> R<()> {
+        let t = self.inline_declaration(t)?;
         let cmd = self.nvse_command(head)?;
         let mut pos = 0;
         let expr = self.nv_expr(t, &mut pos, 0)?;
@@ -252,7 +253,7 @@ impl Compiler<'_> {
                 Tok::Ident(n) => {
                     if let Some(k) = kind.take() {
                         if self.var(n).is_none() {
-                            self.declare(n, k)?;
+                            self.declare_as(n, k, k.nvse_type())?;
                         }
                     }
                     names.push(n.clone());

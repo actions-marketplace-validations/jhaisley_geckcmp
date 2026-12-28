@@ -105,6 +105,7 @@ impl Mock {
             special("continue", OP_CONTINUE, "continue"),
             special("break", OP_BREAK, "continue"),
             special("Call", OP_CALL, "Call"),
+            special("Let", 0x1539, "Let"),
             command(
                 "SetFunctionValue",
                 OP_SET_VALUE,
@@ -328,7 +329,18 @@ fn typed_function_parameters_declare_variables() {
         "scn T\r\nref rItem\r\nint iCount\r\nBegin Function {rItem, iCount}\r\nTestPing\r\nEnd\r\n",
     );
     assert_eq!(typed.code, plain.code);
-    assert_eq!(typed.vars, plain.vars);
+    // same variables, but declared in the header they store xNVSE's type (ref 4, int 1)
+    // where a classic declaration stores 0 for a ref
+    let bytes = |c: &Compiled| c.vars.iter().map(|v| v.type_byte).collect::<Vec<_>>();
+    assert_eq!(bytes(&typed), [4, 1]);
+    assert_eq!(bytes(&plain), [0, 1]);
+    let names = |c: &Compiled| {
+        c.vars
+            .iter()
+            .map(|v| (v.index, v.name.clone()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(names(&typed), names(&plain));
     // already declared: the type in the header changes nothing
     let both = whole(
         "scn T\r\nref rItem\r\nint iCount\r\nBegin Function {ref rItem, int iCount}\r\nTestPing\r\nEnd\r\n",
@@ -441,4 +453,20 @@ fn double_arguments_are_written_like_floats() {
     // a variable is written as a variable
     let v = code("float f\r\nTestSetDouble \"*_a\" f");
     assert!(has(&v, &[b'f', 1, 0]), "{v:02x?}");
+}
+
+#[test]
+fn declarations_inside_let_and_foreach() {
+    // `let int x := 5` declares x on the spot; the code is that of `let x := 5`
+    let inline = whole("scn T\r\nbegin GameMode\r\nlet int x := 5\r\nend\r\n");
+    let classic = whole("scn T\r\nint x\r\nbegin GameMode\r\nlet x := 5\r\nend\r\n");
+    assert_eq!(inline.code, classic.code);
+    assert_eq!(inline.vars.len(), 1);
+    assert_eq!(inline.vars[0].name, "x");
+    // `int x = 5` on its own line: a declaration with an assignment
+    let assigned = whole("scn T\r\nbegin GameMode\r\nint x = 5\r\nend\r\n");
+    assert_eq!(assigned.code, classic.code);
+    // declaring again inside `let` keeps the existing variable
+    let again = whole("scn T\r\nint x\r\nbegin GameMode\r\nlet int x := 5\r\nend\r\n");
+    assert_eq!(again.vars.len(), 1);
 }

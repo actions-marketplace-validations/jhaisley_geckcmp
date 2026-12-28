@@ -63,6 +63,10 @@ pub struct Var {
     pub name: String,
     pub index: u32,
     pub kind: VarKind,
+    /// The type byte stored with the variable (SLSD byte 16). A classic declaration
+    /// (`short x`) stores 1 for an integer and 0 otherwise; xNVSE's newer declarations
+    /// (`let array_var a := ...`, typed function parameters) store the xNVSE type.
+    pub type_byte: u8,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -76,7 +80,8 @@ pub enum RefEntry {
 /// What the record being replaced already holds: variable indices are kept by name.
 #[derive(Clone, Debug, Default)]
 pub struct Prior {
-    pub vars: Vec<(String, u32)>,
+    /// (name, index, type byte) of each variable.
+    pub vars: Vec<(String, u32, u8)>,
     /// The record's highest variable index (SCHR), so new variables never reuse an old one.
     pub last_index: u32,
     /// The record's reference list (SCRO/SCRV), kept in order; new references are appended.
@@ -294,6 +299,16 @@ impl Compiler<'_> {
     }
 
     fn declare(&mut self, name: &str, kind: VarKind) -> R<()> {
+        // a classic declaration stores 1 for the kinds xNVSE keeps as integers (a string
+        // variable holds a string's ID), 0 for the rest
+        self.declare_as(
+            name,
+            kind,
+            u8::from(matches!(kind, VarKind::Int | VarKind::String)),
+        )
+    }
+
+    fn declare_as(&mut self, name: &str, kind: VarKind, type_byte: u8) -> R<()> {
         // a ref declaration writes no bytecode but counts as a statement for if/else jumps
         // (short/long/float declarations do not)
         if kind == VarKind::Ref {
@@ -307,23 +322,31 @@ impl Compiler<'_> {
             });
             return Ok(());
         }
-        let index = match self
+        // an existing variable keeps its index, and its type byte while that still fits the
+        // declared kind (which byte a kind gets depends on the xNVSE version that compiled it)
+        let (index, type_byte) = match self
             .prior
             .vars
             .iter()
             .find(|v| v.0.eq_ignore_ascii_case(name))
         {
-            Some(v) => v.1,
+            Some(v) => {
+                let fits = v.2 == type_byte
+                    || v.2 == kind.nvse_type()
+                    || v.2 == u8::from(matches!(kind, VarKind::Int | VarKind::String));
+                (v.1, if fits { v.2 } else { type_byte })
+            }
             None => {
                 let i = self.next_index;
                 self.next_index += 1;
-                i
+                (i, type_byte)
             }
         };
         self.out.vars.push(Var {
             name: name.to_string(),
             index,
             kind,
+            type_byte,
         });
         Ok(())
     }
@@ -397,9 +420,21 @@ impl Compiler<'_> {
         match head.as_str() {
             "scn" | "scriptname" => self.emit(0x1D, &[]),
             w if VarKind::from_keyword(w).is_some() => {
-                self.declare(name_of(t)?, VarKind::from_keyword(w).unwrap())
+                self.declare(name_of(t)?, VarKind::from_keyword(w).unwrap())?;
+                // `int x = 5`: a declaration with an assignment, compiled as a `let`
+                match t.get(2) {
+                    Some(op) if ["=", ":="].contains(&op.text()) => {
+                        let mut rest = t[1..].to_vec();
+                        rest[1] = Tok::Op(":=".into());
+                        self.let_statement(&rest)
+                    }
+                    _ => Ok(()),
+                }
             }
-            "let" => self.let_statement(&t[1..]),
+            "let" => {
+                let rest = self.inline_declaration(&t[1..])?;
+                self.let_statement(rest)
+            }
             "while" | "foreach" => self.loop_start(&head, &t[1..]),
             "loop" => self.loop_end(),
             "continue" | "break" => self.loop_jump(&head, &t[1..]),
@@ -497,6 +532,27 @@ impl Compiler<'_> {
         self.env
             .form(name)
             .or_else(|| self.env.form_by_id(env::hex_form_id(name)?))
+    }
+
+    /// xNVSE: a type before a name declares it on the spot (`let array_var a := ...`,
+    /// `foreach ref r <- ...`). The rest, without the type, is returned. A name already declared
+    /// stays as it is.
+    fn inline_declaration<'t>(&mut self, t: &'t [Tok]) -> R<&'t [Tok]> {
+        let (Some(kind), Some(name)) = (
+            t.first()
+                .and_then(Tok::ident)
+                .and_then(VarKind::from_keyword),
+            t.get(1).and_then(Tok::ident),
+        ) else {
+            return Ok(t);
+        };
+        if self.var(name).is_none() {
+            // unlike a `ref` line, this declaration is part of a statement, not one of its own
+            let stmts = self.stmts;
+            self.declare_as(name, kind, kind.nvse_type())?;
+            self.stmts = stmts;
+        }
+        Ok(&t[1..])
     }
 
     /// A statement that is an assignment without `let`: the tokens to compile as a `let`

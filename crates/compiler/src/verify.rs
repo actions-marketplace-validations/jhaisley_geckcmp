@@ -164,7 +164,10 @@ pub fn verify_record(
         })
         .collect();
     let prior = Prior {
-        vars: vars.iter().map(|v| (v.name.clone(), v.index)).collect(),
+        vars: vars
+            .iter()
+            .map(|v| (v.name.clone(), v.index, v.type_byte))
+            .collect(),
         last_index: u32le(&schr, 12),
         refs: geck_refs.clone(),
         code: scda.clone(),
@@ -196,26 +199,14 @@ pub fn verify_record(
             detail: first_diff(&out.code, &scda) + &refs_note,
         });
     }
-    let mut ours: Vec<(u32, String, bool)> = out
+    let mut ours: Vec<(u32, String, u8)> = out
         .vars
         .iter()
-        .map(|v| {
-            (
-                v.index,
-                v.name.to_lowercase(),
-                v.kind == crate::VarKind::Int,
-            )
-        })
+        .map(|v| (v.index, v.name.to_lowercase(), v.type_byte))
         .collect();
-    let mut geck: Vec<(u32, String, bool)> = vars
+    let mut geck: Vec<(u32, String, u8)> = vars
         .iter()
-        .map(|v| {
-            (
-                v.index,
-                v.name.to_lowercase(),
-                v.kind == crate::VarKind::Int,
-            )
-        })
+        .map(|v| (v.index, v.name.to_lowercase(), v.type_byte))
         .collect();
     // xEdit saves local variables sorted by index, the GECK in declaration order; the game
     // finds them by index, so the order carries no meaning

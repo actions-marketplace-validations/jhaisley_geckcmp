@@ -102,11 +102,15 @@ pub fn record_vars(rec: &geckcmp_esp::Record) -> Option<Vec<Var>> {
                     vars.push(Var {
                         name: s.zstring(),
                         index,
-                        kind: if flags & 1 != 0 {
-                            VarKind::Int
-                        } else {
-                            VarKind::Float
+                        // 0/1 from a classic declaration, the xNVSE type from a newer one
+                        kind: match flags {
+                            1 => VarKind::Int,
+                            2 => VarKind::String,
+                            3 => VarKind::Array,
+                            4 => VarKind::Ref,
+                            _ => VarKind::Float,
                         },
+                        type_byte: flags,
                     });
                 }
             }
