@@ -21,7 +21,8 @@ pub struct LoadOrder {
     pub files: Vec<(String, Plugin)>,
     /// Position of the target in `files`.
     target: usize,
-    by_edid: HashMap<String, FormInfo>,
+    /// Every form with an EditorID, in load order (the last one wins a lookup).
+    by_edid: HashMap<String, Vec<FormInfo>>,
     /// target-space FormID -> (file index, path to the record inside that file)
     by_fid: HashMap<u32, (usize, Vec<usize>)>,
     /// per file: its own master index -> target file index
@@ -95,7 +96,7 @@ impl LoadOrder {
             .chain(target + 1..files.len())
             .chain([target])
             .collect();
-        let mut by_edid = HashMap::new();
+        let mut by_edid: HashMap<String, Vec<FormInfo>> = HashMap::new();
         let mut by_fid = HashMap::new();
         let mut remaps = vec![Vec::new(); files.len()];
         for &file_idx in &order {
@@ -127,13 +128,14 @@ impl LoadOrder {
                 let fid = (rec.form_id & 0x00FF_FFFF) | ((t as u32) << 24);
                 by_fid.insert(fid, (file_idx, p.to_vec()));
                 if let Some(edid) = rec.editor_id()? {
-                    by_edid.insert(
-                        edid.to_lowercase(),
-                        FormInfo {
-                            form_id: fid,
-                            sig: rec.sig,
-                        },
-                    );
+                    let info = FormInfo {
+                        form_id: fid,
+                        sig: rec.sig,
+                    };
+                    let forms = by_edid.entry(edid.to_lowercase()).or_default();
+                    // an override replaces the form it overrides; another form adds to the list
+                    forms.retain(|f| f.form_id != fid);
+                    forms.push(info);
                 }
                 Ok(())
             })?;
@@ -159,7 +161,14 @@ impl LoadOrder {
 
     /// Look an EditorID up (case-insensitive), as the GECK does when compiling.
     pub fn lookup(&self, edid: &str) -> Option<FormInfo> {
-        self.by_edid.get(&edid.to_lowercase()).copied()
+        self.by_edid.get(&edid.to_lowercase())?.last().copied()
+    }
+
+    /// Every form with this EditorID (several files can define one each), in load order.
+    pub fn lookup_all(&self, edid: &str) -> &[FormInfo] {
+        self.by_edid
+            .get(&edid.to_lowercase())
+            .map_or(&[], |v| v.as_slice())
     }
 
     /// The winning record for a target-space FormID.

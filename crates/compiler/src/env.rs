@@ -22,6 +22,10 @@ pub trait Env {
     fn command(&self, name: &str) -> Option<&Command>;
     fn block(&self, name: &str) -> Option<&Command>;
     fn form(&self, editor_id: &str) -> Option<Form>;
+    /// Every form with this EditorID, when several files define one (the last is `form`'s).
+    fn forms(&self, editor_id: &str) -> Vec<Form> {
+        self.form(editor_id).into_iter().collect()
+    }
     /// An existing record by FormID (in the target's index space).
     fn form_by_id(&self, form_id: u32) -> Option<Form>;
     /// Variables of the script attached to a quest or to a reference's base object.
@@ -158,6 +162,14 @@ impl Env for Project<'_> {
         }
         let f = self.load_order.lookup(editor_id)?;
         Some(form_of(f.form_id, f.sig))
+    }
+
+    fn forms(&self, editor_id: &str) -> Vec<Form> {
+        let all = self.load_order.lookup_all(editor_id);
+        if all.is_empty() {
+            return self.form(editor_id).into_iter().collect();
+        }
+        all.iter().map(|f| form_of(f.form_id, f.sig)).collect()
     }
 
     fn form_by_id(&self, form_id: u32) -> Option<Form> {

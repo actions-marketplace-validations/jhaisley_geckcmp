@@ -149,6 +149,7 @@ impl Mock {
                 ("testmsg", MSG),
                 ("testfn", FUNC),
                 ("testquest", QUEST),
+                ("testdup", ITEM),
             ]
             .into_iter()
             .map(|(n, f)| (n.to_string(), f))
@@ -185,6 +186,19 @@ impl Env for Mock {
             form_id,
             kind: FormKind::Other,
         })
+    }
+
+    fn forms(&self, editor_id: &str) -> Vec<Form> {
+        // `TestDup` is defined twice, by two files: MSG's form, then ITEM's (the default)
+        if editor_id.eq_ignore_ascii_case("TestDup") {
+            return [MSG, ITEM]
+                .map(|form_id| Form {
+                    form_id,
+                    kind: FormKind::Other,
+                })
+                .to_vec();
+        }
+        self.form(editor_id).into_iter().collect()
     }
 
     fn form_by_id(&self, form_id: u32) -> Option<Form> {
@@ -653,4 +667,18 @@ fn foreach_in_parentheses() {
 fn string_variable_argument_inside_xnvse_expressions() {
     let c = code("string_var sv\r\nref r\r\nlet r := TestLookup $sv");
     assert!(has(&c, &[3, 0, b'$', b's', b'v']), "{c:02x?}");
+}
+
+#[test]
+fn editor_id_defined_twice_follows_the_reference_list() {
+    // with nothing to go by, the last definition (ITEM) is used
+    let fresh = build("TestGive TestDup 1", &Prior::default());
+    assert_eq!(fresh.refs, [RefEntry::Form(ITEM)]);
+    // a record that already references the other definition (MSG) keeps it
+    let prior = Prior {
+        refs: vec![RefEntry::Form(MSG)],
+        ..Default::default()
+    };
+    let kept = build("TestGive TestDup 1", &prior);
+    assert_eq!(kept.refs, [RefEntry::Form(MSG)]);
 }

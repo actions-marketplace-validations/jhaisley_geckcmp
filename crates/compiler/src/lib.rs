@@ -535,6 +535,18 @@ impl Compiler<'_> {
     /// A form by editor ID or, when no editor ID matches, by a FormID written as 6 to 8 hex
     /// digits (`0010AF14`), as the GECK reads it.
     fn form(&self, name: &str) -> Option<env::Form> {
+        // several files can each define a form with this EditorID (three DLCs have their own
+        // FadeToBlackAndBackQuickHalfsISFX); the one the record already references is the one
+        // the script means
+        let all = self.env.forms(name);
+        if all.len() > 1 {
+            if let Some(f) = all
+                .iter()
+                .find(|f| self.out.refs.contains(&RefEntry::Form(f.form_id)))
+            {
+                return Some(*f);
+            }
+        }
         self.env
             .form(name)
             .or_else(|| self.env.form_by_id(env::hex_form_id(name)?))
