@@ -14,6 +14,7 @@ const QUEST: u32 = 0x0100_0803;
 
 const OP_GIVE: u16 = 0x1200;
 const OP_PING: u16 = 0x1201;
+const OP_PING_OLD: u16 = 0x1299;
 const OP_STAT: u16 = 0x1202;
 const OP_MSG: u16 = 0x1203;
 const OP_LOOKUP: u16 = 0x1204;
@@ -73,6 +74,8 @@ impl Mock {
                 ParseKind::Vanilla,
             ),
             command("TestPing", OP_PING, vec![], ParseKind::Vanilla),
+            // what TestPing was before a newer version replaced it, like CallAfterSeconds_OLD
+            command("TestPing_OLD", OP_PING_OLD, vec![], ParseKind::Vanilla),
             // a string and an xNVSE double (type 0x2C), like JIP's AuxVarSetFlt
             command(
                 "TestSetDouble",
@@ -785,4 +788,16 @@ fn operand_after_an_operand_is_written_as_is() {
 fn set_with_a_reference_prefix() {
     let c = code("TestQuest.Set TestQuest.iKey to 0");
     assert!(has(&c, &[0x1C, 0, 1, 0, 0x15, 0]), "{c:02x?}");
+}
+
+#[test]
+fn replaced_command_follows_the_record() {
+    assert!(has(&code("TestPing"), &OP_PING.to_le_bytes()));
+    // a record compiled before the command was replaced has the old opcode
+    let prior = Prior {
+        code: OP_PING_OLD.to_le_bytes().to_vec(),
+        ..Default::default()
+    };
+    let c = build("TestPing", &prior).code;
+    assert!(has(&c, &OP_PING_OLD.to_le_bytes()), "{c:02x?}");
 }

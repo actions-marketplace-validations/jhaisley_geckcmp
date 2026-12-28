@@ -34,6 +34,53 @@ pub trait Env {
     fn enum_value(&self, type_id: u32, name: &str) -> Option<u16>;
 }
 
+/// An Env that picks the command a record was compiled with when xNVSE has since replaced it:
+/// the old one stays as `Name_OLD` (CallAfterSeconds was 0x1622, now 0x1641), and a record whose
+/// bytecode has the old opcode but not the new one was compiled with the old.
+pub struct Versioned<'a> {
+    inner: &'a dyn Env,
+    code: &'a [u8],
+}
+
+impl<'a> Versioned<'a> {
+    pub fn new(inner: &'a dyn Env, code: &'a [u8]) -> Self {
+        Self { inner, code }
+    }
+
+    fn uses(&self, cmd: &Command) -> bool {
+        let op = u16::try_from(cmd.opcode).unwrap_or(0).to_le_bytes();
+        self.code.windows(2).any(|w| w == op)
+    }
+}
+
+impl Env for Versioned<'_> {
+    fn command(&self, name: &str) -> Option<&Command> {
+        let cmd = self.inner.command(name)?;
+        match self.inner.command(&format!("{name}_OLD")) {
+            Some(old) if self.uses(old) && !self.uses(cmd) => Some(old),
+            _ => Some(cmd),
+        }
+    }
+    fn block(&self, name: &str) -> Option<&Command> {
+        self.inner.block(name)
+    }
+    fn form(&self, editor_id: &str) -> Option<Form> {
+        self.inner.form(editor_id)
+    }
+    fn forms(&self, editor_id: &str) -> Vec<Form> {
+        self.inner.forms(editor_id)
+    }
+    fn form_by_id(&self, form_id: u32) -> Option<Form> {
+        self.inner.form_by_id(form_id)
+    }
+    fn script_vars(&self, form_id: u32) -> Option<Vec<Var>> {
+        self.inner.script_vars(form_id)
+    }
+    fn enum_value(&self, type_id: u32, name: &str) -> Option<u16> {
+        self.inner.enum_value(type_id, name)
+    }
+}
+
 /// The player reference: hardcoded in the game, not a record in any master.
 pub const PLAYER_REF: u32 = 0x14;
 

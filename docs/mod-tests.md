@@ -133,6 +133,9 @@ from the Steam masters in known-differences.md.
   arguments are xNVSE expressions (marked FFFF, or FEFF for the block's own), so `GetAV iAV`
   can take an actor value from a variable.
 - A number for xNVSE's any-form parameter is a FormID in hex (`GetPerkModifier 56 0 player 1`).
+- Commands xNVSE has since replaced (`CallAfterSeconds` was 0x1622 and is kept as
+  `CallAfterSeconds_OLD`): a record whose bytecode has the old opcode, and not the new one, gets
+  the old command.
 
 ## Running it
 
