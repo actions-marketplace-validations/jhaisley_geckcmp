@@ -5,8 +5,8 @@ bytecode, variables, references and header the plugin holds (see
 [known-differences.md](known-differences.md) for how matching works). Mods compiled by the GECK
 with xNVSE are a real-world test of the xNVSE syntax beyond the vanilla masters.
 
-**Mods tested:** 35 plugins with scripts, on 2026-12-28 with geckcmp 1bcbd1d. 5,623 of 5,713
-scripts identical (98.4%).
+**Mods tested:** 35 plugins with scripts, on 2026-12-28 with geckcmp 9748513. 5,626 of 5,713
+scripts identical (98.5%).
 
 | Mod (folder) | Plugin | Identical | Main reasons for the rest |
 |---|---|---|---|
@@ -14,7 +14,7 @@ scripts identical (98.4%).
 | Agua Fria | AguaFria.esm | 39 / 41 | `$` in arguments (2) |
 | Bad Touch NVSE | Bad Touch.esm | 3 / 4 | unknown name (1) |
 | Beam Rifle Sniper Orange | Beam Rifle Sniper.esp | 1 / 1 |  |
-| Better Brotherhood | Better Brotherhood.esm | 18 / 19 | bytecode differs (1) |
+| Better Brotherhood | Better Brotherhood.esm | 19 / 19 |  |
 | Better Character Creation | Better Character Creation.esm | 4 / 4 |  |
 | Cheat Terminal | FalloutNVCheatTerminal.esp | 7 / 7 |  |
 | Christine Follower | ChristineFollower.esp | 4 / 5 | unknown object (1) |
@@ -30,7 +30,7 @@ scripts identical (98.4%).
 | Fixed ESMs | HonestHearts.esm | 236 / 239 | unknown object (2); bytecode differs (1) |
 | Fixed ESMs | LonesomeRoad.esm | 240 / 242 | unknown object (1); bytecode differs (1) |
 | Fixed ESMs | OldWorldBlues.esm | 274 / 278 | unknown object (3); bytecode differs (1) |
-| Goodies | ExtraGoodies.esp | 52 / 53 | bytecode differs (1) |
+| Goodies | ExtraGoodies.esp | 53 / 53 |  |
 | Goodies | Goodies.esp | 88 / 109 | bytecode differs (17); reads a variable its target no longer has (1); missing ) (1); `2` in expression (1) |
 | JIP Companions Command and Control | JIP Companions Command & Control.esp | 14 / 20 | `.` in expression (2); `$` in expression (1); `:=` in expression (1); unknown command (1) |
 | Just Assorted Mods | JustAssortedMods.esp | 39 / 52 | unknown name (5); `$` in arguments (3); `Let` not supported (1); `(` in expression (1) |
@@ -40,7 +40,7 @@ scripts identical (98.4%).
 | Sunshine on my Shoulders | Sunshine On My Shoulders.esm | 3 / 3 |  |
 | The Living Desert - Main File | TLD_Travelers.esm | 53 / 53 |  |
 | The Mod Configuration Menu | The Mod Configuration Menu.esp | 5 / 5 |  |
-| Unofficial Patch NVSE Plus | Unofficial Patch NVSE Plus.esp | 66 / 70 | bytecode differs (2); `,` after let (1); `,` in expression (1) |
+| Unofficial Patch NVSE Plus | Unofficial Patch NVSE Plus.esp | 67 / 70 | `,` after let (1); `,` in expression (1); bytecode differs (1) |
 | Vanessa | VanessaFollowerNV.esm | 305 / 308 | `GetSecondsPassed` in expression (1); unknown command (1); unknown object (1) |
 | Vanilla UI Plus (New Vegas) | Vanilla UI Plus.esp | 3 / 7 | `$` in expression (1); `$` in arguments (1); unknown block type _Function (1); unknown name (1) |
 | YUP - Base Game and All DLC | YUP - Base Game + All DLC.esm | 920 / 924 | bytecode differs (3); header differs (1) |
@@ -86,6 +86,10 @@ from the Steam masters in known-differences.md.
   (`if eval (iCount = player.GetItemCount X) > 0`).
 - A parenthesized string argument to an xNVSE command is an inline expression, like any other
   parameter (`SetUIStringEx ("..." + x) ...`); it was compiled as literal text.
+- The local array list at the end of a `Begin Function` header. Newer xNVSE versions list the
+  script's array variables there, older ones list none, so a record keeps what its header has.
+- `%q` in xNVSE format strings becomes a quote, as `%r` becomes a newline.
+- When two plugins register a command of the same name (`SetLinkedRef`), the later one wins.
 - Typed parameters in a function header (`Begin Function {ref rActor, int iCount}`) declare
   the ones not declared yet.
 - FormIDs written in hex: bare with 6 to 8 digits (`... 0010AF14`), or quoted with any number
