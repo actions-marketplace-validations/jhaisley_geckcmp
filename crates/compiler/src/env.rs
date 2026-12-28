@@ -44,14 +44,11 @@ impl<'a> Project<'a> {
     pub fn new(tables: &Tables, load_order: &'a LoadOrder) -> Self {
         let mut commands = HashMap::new();
         for c in tables.script.iter().filter(|c| !c.name.is_empty()) {
-            // first definition wins, as in the GECK's name lookup
-            commands
-                .entry(c.name.to_lowercase())
-                .or_insert_with(|| c.clone());
+            // a later command of the same name replaces an earlier one (two plugins both
+            // register SetLinkedRef; scripts compiled with both use the later)
+            commands.insert(c.name.to_lowercase(), c.clone());
             if !c.short_name.is_empty() {
-                commands
-                    .entry(c.short_name.to_lowercase())
-                    .or_insert_with(|| c.clone());
+                commands.insert(c.short_name.to_lowercase(), c.clone());
             }
         }
         let mut blocks = HashMap::new();
