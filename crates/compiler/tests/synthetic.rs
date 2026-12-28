@@ -21,6 +21,9 @@ const OP_LOOP: u16 = 0x153C;
 const OP_CONTINUE: u16 = 0x153E;
 const OP_BREAK: u16 = 0x153F;
 const OP_CALL: u16 = 0x1545;
+const OP_SET_VALUE: u16 = 0x1546;
+/// A command taking a function, like xNVSE's CallWhen or CallAfterSeconds.
+const OP_RUN: u16 = 0x1644;
 
 /// A misc-stat parameter (type 0x29), named by a quoted string.
 const MISC_STAT: u32 = 0x29;
@@ -94,6 +97,18 @@ impl Mock {
             special("continue", OP_CONTINUE, "continue"),
             special("break", OP_BREAK, "continue"),
             special("Call", OP_CALL, "Call"),
+            command(
+                "SetFunctionValue",
+                OP_SET_VALUE,
+                vec![param(0x804D)],
+                ParseKind::Expression,
+            ),
+            command(
+                "TestRun",
+                OP_RUN,
+                vec![param(0x8008)],
+                ParseKind::Expression,
+            ),
         ]);
         let blocks = [
             command("GameMode", 0, vec![], ParseKind::Vanilla),
@@ -333,4 +348,72 @@ fn hex_form_ids_name_forms() {
     // a quoted FormID with no record stays a string
     let none = "scn T\r\nbegin GameMode\r\n\"1000900\".TestPing\r\nend\r\n";
     assert!(compile(none, &Mock::new(), &Prior::default()).is_err());
+}
+
+/// `F`, the length (u32) and a nested script: scn, `Begin Function {}`, `body`, End.
+fn function_blob(body: &[u8]) -> Vec<u8> {
+    let mut inner = vec![0x1D, 0, 0, 0];
+    // Begin: event 0x0D, block length (body + End), parameters: version 1, none, no arrays
+    inner.extend_from_slice(&[0x10, 0, 9, 0, 0x0D, 0]);
+    inner.extend_from_slice(&(body.len() as u32 + 4).to_le_bytes());
+    inner.extend_from_slice(&[1, 0, 0]);
+    inner.extend_from_slice(body);
+    inner.extend_from_slice(&[0x11, 0, 0, 0]);
+    let mut out = vec![b'F'];
+    out.extend_from_slice(&(inner.len() as u32).to_le_bytes());
+    out.extend(inner);
+    out
+}
+
+/// `TestRun` with one argument: count 1, then the argument's length (counting itself) and bytes.
+fn run_statement(arg: &[u8]) -> Vec<u8> {
+    let mut p = vec![1];
+    p.extend_from_slice(&(arg.len() as u16 + 2).to_le_bytes());
+    p.extend_from_slice(arg);
+    let mut s = OP_RUN.to_le_bytes().to_vec();
+    s.extend_from_slice(&(p.len() as u16).to_le_bytes());
+    s.extend(p);
+    s
+}
+
+#[test]
+fn arrow_function_is_a_nested_script() {
+    // the body sets the function's value: SetFunctionValue, count 1, sized expression
+    // `X`, no calling reference, the command, its argument length (4) and count (0)
+    let mut expr = vec![b'X', 0, 0];
+    expr.extend_from_slice(&OP_PING.to_le_bytes());
+    expr.extend_from_slice(&[4, 0, 0, 0]);
+    let mut set = OP_SET_VALUE.to_le_bytes().to_vec();
+    set.extend_from_slice(&(expr.len() as u16 + 3).to_le_bytes());
+    set.push(1);
+    set.extend_from_slice(&(expr.len() as u16 + 2).to_le_bytes());
+    set.extend(expr);
+    let want = run_statement(&function_blob(&set));
+    let c = code("TestRun ({} => TestPing)");
+    assert!(has(&c, &want), "{c:02x?}\nwant {want:02x?}");
+}
+
+#[test]
+fn inline_function_is_a_nested_script() {
+    let mut body = OP_PING.to_le_bytes().to_vec();
+    body.extend_from_slice(&[0, 0]);
+    let body = [body.clone(), body].concat();
+    let want = run_statement(&function_blob(&body));
+    let c = code("TestRun (begin function {}\r\n\tTestPing\r\n\r\n\tTestPing ; two\r\nend)");
+    assert!(has(&c, &want), "{c:02x?}\nwant {want:02x?}");
+}
+
+#[test]
+fn inline_function_statements_do_not_count_toward_outer_jumps() {
+    // an `if` around one statement jumps over one statement, however long its function is
+    let plain = code("short x\r\nif x\r\nTestPing\r\nendif");
+    let lambda = code(
+        "short x\r\nif x\r\nTestRun (begin function {}\r\nTestPing\r\nTestPing\r\nend)\r\nendif",
+    );
+    // `if`: opcode 0x16, length, then the jump count (u16)
+    let jump = |c: &[u8]| {
+        let at = c.windows(2).position(|w| w == [0x16, 0]).unwrap();
+        u16::from_le_bytes([c[at + 4], c[at + 5]])
+    };
+    assert_eq!(jump(&lambda), jump(&plain));
 }

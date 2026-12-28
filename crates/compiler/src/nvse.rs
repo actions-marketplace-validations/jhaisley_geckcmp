@@ -9,7 +9,7 @@
 
 use crate::env::FormKind;
 use crate::lexer::Tok;
-use crate::{len16, push_u16, Compiler, VarKind, R};
+use crate::{len16, push_u16, Compiler, VarKind, NEWLINE, R};
 use geckcmp_tables::{Command, ParseKind};
 
 /// Binary operators: (text, operator type, precedence, right-associative).
@@ -157,6 +157,80 @@ impl Compiler<'_> {
         self.emit(opcode(&cmd)?, &[])
     }
 
+    /// `{params} => expr`, with `pos` just after the `{`: a function whose body sets its value
+    /// to `expr`.
+    fn arrow_function(&mut self, t: &[Tok], pos: &mut usize) -> R<Vec<u8>> {
+        let open = *pos - 1;
+        let close = (open..t.len())
+            .find(|&i| t[i].is_op("}"))
+            .ok_or("missing } in function parameters")?;
+        if !t.get(close + 1).is_some_and(|x| x.is_op("=>")) {
+            return Err("expected => after the function parameters".into());
+        }
+        *pos = close + 2;
+        self.lambda(&t[open..=close], |c| {
+            let expr = c.nv_expr(t, pos, ARG_PREC)?;
+            let cmd = c.nvse_command("SetFunctionValue")?;
+            let mut p = vec![1];
+            push_u16(&mut p, len16(expr.len() + 2)?);
+            p.extend(expr);
+            c.emit(opcode(&cmd)?, &p)
+        })
+    }
+
+    /// `begin function {params}` ... `end` inside parentheses (`inner` is what lies between
+    /// them): a function written out in full, one statement per line.
+    fn inline_function(&mut self, inner: &[Tok]) -> R<Vec<u8>> {
+        let mut lines = split_lines(inner);
+        let header = lines.remove(0);
+        let params = &header[2..];
+        let last = lines.pop().unwrap_or_default();
+        if !matches!(last, [Tok::Ident(w)] if w.eq_ignore_ascii_case("end")) {
+            return Err("an inline function ends with `end)`".into());
+        }
+        self.lambda(params, |c| {
+            for line in lines {
+                if !line.iter().all(|x| matches!(x, Tok::Op(_))) {
+                    c.statement(line)?;
+                }
+            }
+            Ok(())
+        })
+    }
+
+    /// A function inside an expression: `F`, its length (u32), then a whole script of its own
+    /// (`scn`, `Begin Function {params}`, the body, `End`). It shares the enclosing script's
+    /// variables and references; its statements don't count toward the enclosing `if` jumps.
+    fn lambda(&mut self, params: &[Tok], body: impl FnOnce(&mut Self) -> R<()>) -> R<Vec<u8>> {
+        let code = std::mem::take(&mut self.out.code);
+        let stmts = self.stmts;
+        let blocks = std::mem::take(&mut self.blocks);
+        let ifs = std::mem::take(&mut self.ifs);
+        let loops = std::mem::take(&mut self.loops);
+        let built = (|| -> R<()> {
+            self.emit(0x1D, &[])?;
+            let mut head = vec![Tok::Ident("Function".into())];
+            head.extend_from_slice(params);
+            self.begin(&head)?;
+            body(self)?;
+            self.statement(&[Tok::Ident("End".into())])
+        })();
+        let inner = std::mem::replace(&mut self.out.code, code);
+        self.stmts = stmts;
+        self.blocks = blocks;
+        self.ifs = ifs;
+        self.loops = loops;
+        built?;
+        let mut out = vec![b'F'];
+        out.extend_from_slice(
+            &u32::try_from(inner.len())
+                .map_err(|e| e.to_string())?
+                .to_le_bytes(),
+        );
+        out.extend(inner);
+        Ok(out)
+    }
+
     fn nvse_command(&self, name: &str) -> R<Command> {
         self.env
             .command(name)
@@ -272,6 +346,13 @@ impl Compiler<'_> {
                 out.extend(s.bytes());
                 Ok(out)
             }
+            Tok::Op(o) if o == "(" && starts_inline_function(t, *pos) => {
+                let close = matching_paren(t, *pos - 1)?;
+                let out = self.inline_function(&t[*pos..close])?;
+                *pos = close + 1;
+                Ok(out)
+            }
+            Tok::Op(o) if o == "{" => self.arrow_function(t, pos),
             Tok::Op(o) if o == "(" => {
                 let out = self.nv_expr(t, pos, 0)?;
                 if !t.get(*pos).is_some_and(|x| x.is_op(")")) {
@@ -438,6 +519,36 @@ impl Compiler<'_> {
         }
         Ok(out)
     }
+}
+
+/// Does `(` at `pos - 1` open an inline function (`(begin function {...}`)?
+fn starts_inline_function(t: &[Tok], pos: usize) -> bool {
+    matches!(
+        (t.get(pos), t.get(pos + 1)),
+        (Some(Tok::Ident(b)), Some(Tok::Ident(f)))
+            if b.eq_ignore_ascii_case("begin") && f.eq_ignore_ascii_case("function")
+    )
+}
+
+/// The lines of a statement that spans several, split at NEWLINE tokens outside parentheses
+/// (lines of a function nested further in stay together).
+fn split_lines(t: &[Tok]) -> Vec<&[Tok]> {
+    let mut lines = Vec::new();
+    let (mut depth, mut start) = (0i32, 0);
+    for (i, tok) in t.iter().enumerate() {
+        match tok.text() {
+            "(" => depth += 1,
+            ")" => depth -= 1,
+            NEWLINE if depth == 0 => {
+                lines.push(&t[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    lines.push(&t[start..]);
+    lines.retain(|l| !l.is_empty());
+    lines
 }
 
 fn opcode(cmd: &Command) -> R<u16> {

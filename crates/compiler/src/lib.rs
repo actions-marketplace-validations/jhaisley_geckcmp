@@ -210,18 +210,38 @@ fn compile_once(
         choice,
         spellings: Vec::new(),
     };
+    // a statement with an unclosed `(` goes on over the next lines (an inline
+    // `(begin function {} ... end)`); the lines are kept apart by NEWLINE tokens
+    let mut pending: Vec<Tok> = Vec::new();
+    let mut first_line = 0;
     for (n, line) in source.lines().enumerate() {
         let toks = tokenize(line).map_err(|m| Error {
             line: n + 1,
             message: m,
         })?;
-        if toks.iter().all(|t| matches!(t, Tok::Op(_))) {
+        if pending.is_empty() {
+            if toks.iter().all(|t| matches!(t, Tok::Op(_))) {
+                continue;
+            }
+            first_line = n + 1;
+        } else {
+            pending.push(Tok::Op(NEWLINE.into()));
+        }
+        pending.extend(toks);
+        if paren_depth(&pending) > 0 {
             continue;
         }
+        let toks = std::mem::take(&mut pending);
         c.statement(&toks).map_err(|m| Error {
-            line: n + 1,
+            line: first_line,
             message: m,
         })?;
+    }
+    if !pending.is_empty() {
+        return Err(Error {
+            line: first_line,
+            message: "missing )".into(),
+        });
     }
     c.out.last_index = c
         .out
@@ -233,6 +253,20 @@ fn compile_once(
         .max(prior.last_index);
     c.out.unused_refs = c.out.refs.len() - c.used.len();
     Ok((c.out, c.spellings))
+}
+
+/// Separates the lines of a statement that spans several (inside an inline function).
+pub(crate) const NEWLINE: &str = "\n";
+
+/// How many `(` are still open at the end of `t`.
+fn paren_depth(t: &[Tok]) -> i32 {
+    t.iter()
+        .map(|x| match x.text() {
+            "(" => 1,
+            ")" => -1,
+            _ => 0,
+        })
+        .sum()
 }
 
 fn push_u16(b: &mut Vec<u8>, v: u16) {
