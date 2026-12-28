@@ -188,7 +188,8 @@ impl Compiler<'_> {
         }
         *pos = close + 2;
         self.lambda(&t[open..=close], |c| {
-            let expr = c.nv_expr(t, pos, ARG_PREC)?;
+            // the body is a whole expression, an assignment included (`{} => q.x = 1`)
+            let expr = c.nv_expr(t, pos, 0)?;
             let cmd = c.nvse_command("SetFunctionValue")?;
             let mut p = vec![1];
             push_u16(&mut p, len16(expr.len() + 2)?);

@@ -632,3 +632,9 @@ fn variable_letter_follows_the_type_byte() {
     let c = code("string_var sv\r\nfloat f\r\nif TestNum sv f > 0\r\nTestPing\r\nendif");
     assert!(has(&c, &[b's', 1, 0, b'f', 2, 0]), "{c:02x?}");
 }
+
+#[test]
+fn arrow_function_body_may_be_an_assignment() {
+    let assign = code("short x\r\nTestRun ({} => x = 1)");
+    assert_eq!(assign, code("short x\r\nTestRun ({} => x := 1)"));
+}
