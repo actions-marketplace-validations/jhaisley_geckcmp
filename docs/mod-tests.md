@@ -5,14 +5,8 @@ bytecode, variables, references and header the plugin holds (see
 [known-differences.md](known-differences.md) for how matching works). Mods compiled by the GECK
 with xNVSE are a real-world test of the xNVSE syntax beyond the vanilla masters.
 
-**Setup:** a modlist that started as Viva New Vegas (VNV), with more mods added by hand, as
-installed on 2026-12-28. Every plugin that holds scripts was checked against its masters from
-the modlist and the game's Data folder. geckcmp
-commit 03f7884, with command tables from `geckcmp extract --live` (xNVSE and its plugins loaded
-in the GECK).
-
-**Result:** 5,469 of 5,713 scripts identical (95.7%) across 35 plugins
-with scripts. YUP ships twice, in "YUP - Base Game and All DLC" and its "(hidden LOD)" copy, with the same file; it is counted once.
+**Mods tested:** 35 plugins with scripts, on 2026-12-28 with geckcmp 03f7884. 5,469 of 5,713
+scripts identical (95.7%).
 
 | Mod (folder) | Plugin | Identical | Main reasons for the rest |
 |---|---|---|---|
