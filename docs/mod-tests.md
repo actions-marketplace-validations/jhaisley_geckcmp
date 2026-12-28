@@ -5,14 +5,14 @@ bytecode, variables, references and header the plugin holds (see
 [known-differences.md](known-differences.md) for how matching works). Mods compiled by the GECK
 with xNVSE are a real-world test of the xNVSE syntax beyond the vanilla masters.
 
-**Mods tested:** 35 plugins with scripts, on 2026-12-28 with geckcmp 640b023. 5,649 of 5,713
+**Mods tested:** 35 plugins with scripts, on 2026-12-28 with geckcmp 630a1aa. 5,651 of 5,713
 scripts identical (98.9%).
 
 | Mod (folder) | Plugin | Identical | Main reasons for the rest |
 |---|---|---|---|
 | Advanced Recon - Main File 1 - TECH | Advanced Recon Tech.esm | 60 / 60 |  |
 | Agua Fria | AguaFria.esm | 41 / 41 |  |
-| Bad Touch NVSE | Bad Touch.esm | 3 / 4 | unknown name (1) |
+| Bad Touch NVSE | Bad Touch.esm | 4 / 4 |  |
 | Beam Rifle Sniper Orange | Beam Rifle Sniper.esp | 1 / 1 |  |
 | Better Brotherhood | Better Brotherhood.esm | 19 / 19 |  |
 | Better Character Creation | Better Character Creation.esm | 4 / 4 |  |
@@ -22,7 +22,7 @@ scripts identical (98.9%).
 | Climate Control - 3D Rain | CC - 3D Rain.esp | 1 / 1 |  |
 | Climate Control - Rain | CC - Rain.esp | 2 / 2 |  |
 | DYNAVISION 3 | DYNAVISION 3.esm | 22 / 23 | unknown object (1) |
-| Enhanced Movement | Enhanced Movement.esp | 38 / 39 | `$` after let (1) |
+| Enhanced Movement | Enhanced Movement.esp | 39 / 39 |  |
 | Essential DLC Enhancements Merged | DLC Enhancements.esp | 18 / 19 | unknown object (1) |
 | Fixed ESMs | DeadMoney.esm | 346 / 347 | unknown object (1) |
 | Fixed ESMs | FalloutNV.esm | 2580 / 2581 | reads a variable its target no longer has (1) |
@@ -94,12 +94,13 @@ from the Steam masters in known-differences.md.
   a negative number after a comma (`GetFirstRef 43, -1`), a parenthesized expression for any
   command, a comma after the command (`ListGetNthForm, List, iPos`), and an assignment as
   `eval`'s argument (`eval iTemp = iTemp * 2`).
-- `$sVar` as an argument (`SetName $sText rForm`), written as the text `$sText`; and `0x1059`
-  and `0b100` as numbers in xNVSE expressions.
+- `$sVar` as an argument (`SetName $sText rForm`, `EditorIDToFormID $sWeapon`), written as
+  the text `$sText`; and `0x1059` and `0b100` as numbers in xNVSE expressions.
 - A variable's letter in vanilla code (`f` or `s`) follows its stored type byte: `s` for
   string variables and newer declarations as well as integers.
 - An arrow function's body is a whole expression, an assignment included
   (`({} => EMSprint.iSprintJumping = 1)`).
+- `foreach (array_var a <- b)`: parentheses around the whole loop expression.
 - Typed parameters in a function header (`Begin Function {ref rActor, int iCount}`) declare
   the ones not declared yet.
 - FormIDs written in hex: bare with 6 to 8 digits (`... 0010AF14`), or quoted with any number
