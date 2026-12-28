@@ -775,6 +775,12 @@ impl Compiler<'_> {
             .first()
             .and_then(Tok::ident)
             .ok_or("expected a command")?;
+        if let (Some(r), true) = (prefix, name.eq_ignore_ascii_case("set")) {
+            // `REF.Set x to 0`: the GECK writes the reference prefix, then the set
+            push_u16(&mut self.out.code, 0x1C);
+            push_u16(&mut self.out.code, r);
+            return self.set(&rest[1..]);
+        }
         let cmd = self
             .env
             .command(name)
@@ -1027,9 +1033,10 @@ impl Compiler<'_> {
     /// Precedence climbing; binary operators are written after both operands.
     fn expr_bp(&mut self, t: &[Tok], pos: &mut usize, min: u8, out: &mut Vec<u8>) -> R<()> {
         self.operand(t, pos, out)?;
-        // a number after an operand, with no operator between (`GetWeaponItemMod 2 W 2 == M`,
-        // one argument too many): the GECK writes it as one more operand
-        while matches!(t.get(*pos), Some(Tok::Num(_))) {
+        // an operand right after another, with no operator between (`GetWeaponItemMod 2 W 2`,
+        // one argument too many; `Timer GetSecondsPassed`, a missing `+`): the GECK writes it
+        // as one more operand
+        while matches!(t.get(*pos), Some(Tok::Num(_) | Tok::Ident(_))) {
             self.operand(t, pos, out)?;
         }
         while let Some(Tok::Op(op)) = t.get(*pos) {

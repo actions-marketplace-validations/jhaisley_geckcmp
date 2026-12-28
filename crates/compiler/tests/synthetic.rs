@@ -772,3 +772,17 @@ fn underscore_block_compiles_with_the_compiler_override() {
         "{c:02x?}"
     );
 }
+
+#[test]
+fn operand_after_an_operand_is_written_as_is() {
+    // `set x to x TestPing`: a missing `+`; the GECK writes both operands, no operator
+    let c = code("short x\r\nset x to x TestPing");
+    let op = OP_PING.to_le_bytes();
+    assert!(has(&c, &[b' ', b'X', op[0], op[1], 0, 0]), "{c:02x?}");
+}
+
+#[test]
+fn set_with_a_reference_prefix() {
+    let c = code("TestQuest.Set TestQuest.iKey to 0");
+    assert!(has(&c, &[0x1C, 0, 1, 0, 0x15, 0]), "{c:02x?}");
+}
