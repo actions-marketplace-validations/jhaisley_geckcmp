@@ -51,14 +51,22 @@ from the Steam masters in known-differences.md.
 
 ## What the failures are
 
-- **unknown object:** a name no record has: renamed or deleted since the script was compiled
-  (stale records, as in known-differences.md), or a typo (`VStripMark53'` in Goodies).
-- **`.` in expression:** a quest variable as a command's argument inside `if`
-  (`if IsKeyPressed EMLean.iLeanLeftKey`).
-- **bytecode differs:** compiles, but to different bytecode. Many are stale records:
-  GoodiesBennyAmbushUDF reads `GoodiesQUEST.iBennyDone` as variable 84, which is now 30, and
-  four YUPDate scripts read `YUPDateQUEST.iLRGMST` and `iDMGMST` as variables 15 and 16, which
-  are now 29 and 30.
+What is left can't be reproduced from the plugins as they are now:
+
+- **bytecode differs:** stale records. Each one reads another script's variable by an index
+  that script no longer uses: GoodiesBennyAmbushUDF reads `GoodiesQUEST.iBennyDone` as
+  variable 84, which is now 30, and four YUPDate scripts read `YUPDateQUEST.iLRGMST` and
+  `iDMGMST` as variables 15 and 16, which are now 29 and 30. The Fixed ESMs' differences are
+  the ones known-differences.md lists for the Steam masters.
+- **unknown object, or reads a variable its target no longer has:** stale too: a name no record
+  has now (renamed or deleted since the script was compiled), or a typo (`VStripMark53'` in
+  Goodies). The Fixed ESMs also drop a duplicate record the GECK had
+  (`FadeToBlackAndBackQuickHalfsISFX` in HonestHearts.esm).
+- **unknown command, unknown name, `.` after let:** commands from xNVSE plugins that aren't in
+  the extracted tables (`ClearModNVSEVars`, ySI's `ySIGetTagTrait`). With the plugin installed,
+  `geckcmp extract --live` would add them.
+- **header differs:** YUP's NiptonSurvivorDeathScript02 header says its last variable is 6,
+  but its highest variable is 8. The GECK never writes that; another tool saved the record.
 
 ## Fixed while testing
 
