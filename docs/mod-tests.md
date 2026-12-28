@@ -5,13 +5,13 @@ bytecode, variables, references and header the plugin holds (see
 [known-differences.md](known-differences.md) for how matching works). Mods compiled by the GECK
 with xNVSE are a real-world test of the xNVSE syntax beyond the vanilla masters.
 
-**Mods tested:** 35 plugins with scripts, on 2026-12-28 with geckcmp 3b0bf0b. 5,640 of 5,713
-scripts identical (98.7%).
+**Mods tested:** 35 plugins with scripts, on 2026-12-28 with geckcmp 058739d. 5,646 of 5,713
+scripts identical (98.8%).
 
 | Mod (folder) | Plugin | Identical | Main reasons for the rest |
 |---|---|---|---|
 | Advanced Recon - Main File 1 - TECH | Advanced Recon Tech.esm | 60 / 60 |  |
-| Agua Fria | AguaFria.esm | 39 / 41 | bytecode differs (2) |
+| Agua Fria | AguaFria.esm | 41 / 41 |  |
 | Bad Touch NVSE | Bad Touch.esm | 3 / 4 | unknown name (1) |
 | Beam Rifle Sniper Orange | Beam Rifle Sniper.esp | 1 / 1 |  |
 | Better Brotherhood | Better Brotherhood.esm | 19 / 19 |  |
@@ -23,7 +23,7 @@ scripts identical (98.7%).
 | Climate Control - Rain | CC - Rain.esp | 2 / 2 |  |
 | DYNAVISION 3 | DYNAVISION 3.esm | 22 / 23 | unknown object (1) |
 | Enhanced Movement | Enhanced Movement.esp | 36 / 39 | bytecode differs (2); `$` after let (1) |
-| Essential DLC Enhancements Merged | DLC Enhancements.esp | 17 / 19 | unknown object (1); bytecode differs (1) |
+| Essential DLC Enhancements Merged | DLC Enhancements.esp | 18 / 19 | unknown object (1) |
 | Fixed ESMs | DeadMoney.esm | 346 / 347 | unknown object (1) |
 | Fixed ESMs | FalloutNV.esm | 2580 / 2581 | reads a variable its target no longer has (1) |
 | Fixed ESMs | GunRunnersArsenal.esm | 28 / 28 |  |
@@ -32,7 +32,7 @@ scripts identical (98.7%).
 | Fixed ESMs | OldWorldBlues.esm | 274 / 278 | unknown object (3); bytecode differs (1) |
 | Goodies | ExtraGoodies.esp | 53 / 53 |  |
 | Goodies | Goodies.esp | 88 / 109 | bytecode differs (17); reads a variable its target no longer has (1); missing ) (1); `2` in expression (1) |
-| JIP Companions Command and Control | JIP Companions Command & Control.esp | 17 / 20 | bytecode differs (2); unknown command (1) |
+| JIP Companions Command and Control | JIP Companions Command & Control.esp | 18 / 20 | unknown command (1); bytecode differs (1) |
 | Just Assorted Mods | JustAssortedMods.esp | 43 / 52 | bytecode differs (5); `Let` not supported (1); `$` after let (1); `.` after let (1) |
 | ML Utilities Checker | ML Utilities Checker.esm | 1 / 1 |  |
 | Return to Sierra Madre | return_deadmoney.esp | 1 / 1 |  |
@@ -40,9 +40,9 @@ scripts identical (98.7%).
 | Sunshine on my Shoulders | Sunshine On My Shoulders.esm | 3 / 3 |  |
 | The Living Desert - Main File | TLD_Travelers.esm | 53 / 53 |  |
 | The Mod Configuration Menu | The Mod Configuration Menu.esp | 5 / 5 |  |
-| Unofficial Patch NVSE Plus | Unofficial Patch NVSE Plus.esp | 68 / 70 | bytecode differs (2) |
+| Unofficial Patch NVSE Plus | Unofficial Patch NVSE Plus.esp | 69 / 70 | bytecode differs (1) |
 | Vanessa | VanessaFollowerNV.esm | 305 / 308 | `GetSecondsPassed` in expression (1); unknown command (1); unknown object (1) |
-| Vanilla UI Plus (New Vegas) | Vanilla UI Plus.esp | 4 / 7 | unknown block type _Function (1); unknown object (1); bytecode differs (1) |
+| Vanilla UI Plus (New Vegas) | Vanilla UI Plus.esp | 5 / 7 | unknown block type _Function (1); unknown object (1) |
 | YUP - Base Game and All DLC | YUP - Base Game + All DLC.esm | 920 / 924 | bytecode differs (3); header differs (1) |
 | YUPDate | YUPDate.esm | 124 / 131 | bytecode differs (7) |
 
@@ -96,6 +96,8 @@ from the Steam masters in known-differences.md.
   `eval`'s argument (`eval iTemp = iTemp * 2`).
 - `$sVar` as an argument (`SetName $sText rForm`), written as the text `$sText`; and `0x1059`
   and `0b100` as numbers in xNVSE expressions.
+- A variable's letter in vanilla code (`f` or `s`) follows its stored type byte: `s` for
+  string variables and newer declarations as well as integers.
 - Typed parameters in a function header (`Begin Function {ref rActor, int iCount}`) declare
   the ones not declared yet.
 - FormIDs written in hex: bare with 6 to 8 digits (`... 0010AF14`), or quoted with any number
