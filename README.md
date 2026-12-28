@@ -50,14 +50,17 @@ machines and runners, not for publishing.
 
 ## GitHub Action
 
-geckcmp can run in a mod's own CI, on Linux or Windows. It needs your game's masters
-(`FalloutNV.esm` and the DLC masters) and the tables `geckcmp extract` makes, and neither may be
-put in a public repository, so they have to be on the runner already: a
-[self-hosted runner](https://docs.github.com/actions/hosting-your-own-runners), such as a small
-Linux VM you copied them to once. The [index](#compiling-without-the-game) can stand in for the
-masters. Master names are matched whatever their case, so a copy made on Windows works as it is. `extract` reads your `Geck.exe`, so make the tables on Windows once
-and copy them over. Keep them in a folder of their own, outside the checkout:
-`actions/checkout` cleans ignored files, `local/` included.
+geckcmp can run in a mod's CI on Linux or Windows. The runner needs two things made from your
+own copy of the game:
+
+- the command tables, from `geckcmp extract` (`extract --live`, for xNVSE and plugin commands,
+  needs Windows and a running GECK);
+- the masters, or their [index](#compiling-without-the-game).
+
+Both come from Bethesda's files, so keep them out of public repositories and give the runner its
+own copy, for example on a
+[self-hosted runner](https://docs.github.com/actions/hosting-your-own-runners). Store them
+outside the checkout: `actions/checkout` deletes ignored files such as `local/`.
 
 Check that every script in the plugin still compiles to the bytecode it holds:
 
