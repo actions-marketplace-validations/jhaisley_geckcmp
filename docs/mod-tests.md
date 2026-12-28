@@ -5,13 +5,13 @@ bytecode, variables, references and header the plugin holds (see
 [known-differences.md](known-differences.md) for how matching works). Mods compiled by the GECK
 with xNVSE are a real-world test of the xNVSE syntax beyond the vanilla masters.
 
-**Mods tested:** 35 plugins with scripts, on 2026-12-28 with geckcmp 03f7884. 5,469 of 5,713
-scripts identical (95.7%).
+**Mods tested:** 35 plugins with scripts, on 2026-12-28 with geckcmp 38c5bd8. 5,497 of 5,713
+scripts identical (96.2%).
 
 | Mod (folder) | Plugin | Identical | Main reasons for the rest |
 |---|---|---|---|
 | Advanced Recon - Main File 1 - TECH | Advanced Recon Tech.esm | 60 / 60 |  |
-| Agua Fria | AguaFria.esm | 24 / 41 | `continue` not supported (6); unknown object (5); missing ) (3); `break` not supported (2) |
+| Agua Fria | AguaFria.esm | 29 / 41 | unknown object (5); missing ) (3); `$` in arguments (2); unknown name (1) |
 | Bad Touch NVSE | Bad Touch.esm | 3 / 4 | unknown name (1) |
 | Beam Rifle Sniper Orange | Beam Rifle Sniper.esp | 1 / 1 |  |
 | Better Brotherhood | Better Brotherhood.esm | 11 / 19 | typed function parameters (4); `{` in expression (1); unknown name (1); unknown object (1) |
@@ -31,16 +31,16 @@ scripts identical (95.7%).
 | Fixed ESMs | LonesomeRoad.esm | 240 / 242 | unknown object (1); bytecode differs (1) |
 | Fixed ESMs | OldWorldBlues.esm | 274 / 278 | unknown object (3); bytecode differs (1) |
 | Goodies | ExtraGoodies.esp | 40 / 53 | unknown object (6); `{` in expression (4); bytecode differs (2); typed function parameters (1) |
-| Goodies | Goodies.esp | 82 / 109 | bytecode differs (15); `{` in expression (4); unknown name (3); `continue` not supported (2) |
-| JIP Companions Command and Control | JIP Companions Command & Control.esp | 13 / 20 | `continue` not supported (3); `break` not supported (1); `.` in expression (1); unknown command (1) |
-| Just Assorted Mods | JustAssortedMods.esp | 9 / 52 | unknown object (17); `continue` not supported (9); bytecode differs (6); unknown name (5) |
+| Goodies | Goodies.esp | 84 / 109 | bytecode differs (15); `{` in expression (4); unknown name (3); reads a variable its target no longer has (1) |
+| JIP Companions Command and Control | JIP Companions Command & Control.esp | 14 / 20 | `.` in expression (2); unknown object (2); unknown command (1); bytecode differs (1) |
+| Just Assorted Mods | JustAssortedMods.esp | 10 / 52 | unknown object (19); bytecode differs (9); unknown name (6); `$` in arguments (3) |
 | ML Utilities Checker | ML Utilities Checker.esm | 0 / 1 | bytecode differs (1) |
 | Return to Sierra Madre | return_deadmoney.esp | 1 / 1 |  |
 | Speculatores Augusti | SpeculatoresAugusti.esp | 35 / 35 |  |
 | Sunshine on my Shoulders | Sunshine On My Shoulders.esm | 3 / 3 |  |
 | The Living Desert - Main File | TLD_Travelers.esm | 53 / 53 |  |
 | The Mod Configuration Menu | The Mod Configuration Menu.esp | 5 / 5 |  |
-| Unofficial Patch NVSE Plus | Unofficial Patch NVSE Plus.esp | 36 / 70 | `,` in Call (20); missing ) (3); bytecode differs (3); unknown name (2) |
+| Unofficial Patch NVSE Plus | Unofficial Patch NVSE Plus.esp | 55 / 70 | bytecode differs (4); missing ) (3); unknown name (3); `,` in expression (1) |
 | Vanessa | VanessaFollowerNV.esm | 305 / 308 | `GetSecondsPassed` in expression (1); unknown command (1); unknown object (1) |
 | Vanilla UI Plus (New Vegas) | Vanilla UI Plus.esp | 3 / 7 | `$` in expression (1); `$` in arguments (1); unknown block type _Function (1); unknown name (1) |
 | YUP - Base Game and All DLC | YUP - Base Game + All DLC.esm | 912 / 924 | expected a command (6); bytecode differs (3); `15F316` in expression (1); unknown object (1) |
@@ -51,8 +51,8 @@ from the Steam masters in known-differences.md.
 
 ## What the failures are
 
-- **Newer xNVSE syntax not supported yet:** `continue` and `break`, commas between `Call`
-  arguments, typed function parameters (`Begin Function {ref rQuest, int iObjective}`), lambdas
+- **Newer xNVSE syntax not supported yet:** typed function parameters
+  (`Begin Function {ref rQuest, int iObjective}`), lambdas
   (`{} => expr` and an inline `begin function {} ... end`, reported as `{` in an expression and
   as unknown name `begin`), FormIDs written as hex (`SetOnDialogTopicEventHandler ... 0010AF14`)
   or as strings (`"127EAC".Disable`, reported as "expected a command").
@@ -68,6 +68,8 @@ from the Steam masters in known-differences.md.
 - `x = expr` without `let` compiles as `let x := expr`.
 - Local variable order is ignored: xEdit saves variables sorted by index, the GECK in
   declaration order, and the game finds them by index.
+- `Continue` and `Break` in `while` and `foreach` loops.
+- A comma after the function in `Call` (`Call Fn, 20, 20`).
 
 ## Running it
 
