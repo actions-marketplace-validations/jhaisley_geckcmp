@@ -15,6 +15,8 @@ use geckcmp_tables::{Command, ParseKind};
 /// Binary operators: (text, operator type, precedence, right-associative).
 const BINARY: &[(&str, u8, u8, bool)] = &[
     (":=", 0, 2, true),
+    // `if eval (iCount = GetItemCount X) > 0`: `=` assigns, as `:=` does
+    ("=", 0, 2, true),
     ("<-", 26, 2, false),
     ("+=", 28, 2, true),
     ("*=", 29, 2, true),

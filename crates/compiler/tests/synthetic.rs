@@ -106,6 +106,7 @@ impl Mock {
             special("break", OP_BREAK, "continue"),
             special("Call", OP_CALL, "Call"),
             special("Let", 0x1539, "Let"),
+            command("eval", 0x153A, vec![param(0x8002)], ParseKind::Expression),
             command(
                 "SetFunctionValue",
                 OP_SET_VALUE,
@@ -469,4 +470,18 @@ fn declarations_inside_let_and_foreach() {
     // declaring again inside `let` keeps the existing variable
     let again = whole("scn T\r\nint x\r\nbegin GameMode\r\nlet int x := 5\r\nend\r\n");
     assert_eq!(again.vars.len(), 1);
+}
+
+#[test]
+fn commas_between_arguments_in_vanilla_expressions() {
+    let plain = code("short x\r\nif TestGive TestItem 3 > x\r\nTestPing\r\nendif");
+    let comma = code("short x\r\nif TestGive TestItem, 3 > x\r\nTestPing\r\nendif");
+    assert_eq!(comma, plain);
+}
+
+#[test]
+fn equals_assigns_inside_xnvse_expressions() {
+    let assign = code("short x\r\nif eval (x = 5) > 0\r\nTestPing\r\nendif");
+    let walrus = code("short x\r\nif eval (x := 5) > 0\r\nTestPing\r\nendif");
+    assert_eq!(assign, walrus);
 }

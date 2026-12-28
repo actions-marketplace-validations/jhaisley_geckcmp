@@ -1025,6 +1025,17 @@ impl Compiler<'_> {
                     args.push(&t[*pos..=end]);
                     *pos = end + 1;
                 }
+                // `ListGetFormIndex List, rForm > -1`: a comma between arguments
+                Some(Tok::Op(o))
+                    if o == ","
+                        && !args.is_empty()
+                        && matches!(
+                            t.get(*pos + 1),
+                            Some(Tok::Ident(_) | Tok::Num(_) | Tok::Str(_))
+                        ) =>
+                {
+                    *pos += 1;
+                }
                 _ => break,
             }
         }
