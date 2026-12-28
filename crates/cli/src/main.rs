@@ -1,4 +1,6 @@
 use anyhow::Result;
+
+mod index;
 use clap::{Parser, Subcommand};
 use std::path::PathBuf;
 
@@ -59,6 +61,16 @@ enum Command {
         #[arg(long, hide = true)]
         fresh: bool,
     },
+    /// Write an index of masters: a copy of each holding only what compiling against it
+    /// needs (EditorIDs, FormIDs, script variables), for a machine without the game.
+    Index {
+        /// The masters to index.
+        #[arg(required = true)]
+        masters: Vec<PathBuf>,
+        /// The folder to write the indexes to, under the masters' own names.
+        #[arg(long, default_value = "local/index")]
+        out: PathBuf,
+    },
     /// Compile every script in a plugin and compare with its GECK-compiled bytecode.
     Verify {
         /// The plugin (or master) whose scripts to check.
@@ -108,6 +120,18 @@ fn main() -> Result<()> {
             );
             if live {
                 extract_live(&tables, &out)?;
+            }
+            Ok(())
+        }
+        Command::Index { masters, out } => {
+            for m in &masters {
+                let (records, bytes) = index::write_index(m, &out)?;
+                println!(
+                    "{}: {records} records, {} KB -> {}",
+                    m.display(),
+                    bytes / 1024,
+                    out.display()
+                );
             }
             Ok(())
         }

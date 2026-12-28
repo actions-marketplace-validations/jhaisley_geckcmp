@@ -31,7 +31,22 @@ geckcmp verify FalloutNV.esm        # compile every script, compare with the GEC
 geckcmp compile My.esp --scripts src/   # compile every script (from src/<EditorID>.gek, else the
                                         # stored source) and write the results into the plugin
 geckcmp compile My.esp --dry-run        # report what would change, write nothing
+geckcmp index FalloutNV.esm DeadMoney.esm ...   # small copies of masters for compiling elsewhere
 ```
+
+## Compiling without the game
+
+A runner doesn't need the full masters. `geckcmp index` writes a copy of each master, under the
+same file name, that holds only what compiling against it uses: every record's signature,
+FormID and EditorID, which script a quest or object runs, a placed reference's base object, and
+each script's variables (their declarations, not their code). Models, text, dialogue and script
+code are left out. The Steam masters and pre-order packs come to about 18 MB, 4 MB compressed,
+against 235 MB for `FalloutNV.esm` alone.
+
+Pass the index folder as `--data` in place of the Data folder. Compiling against it gives the
+same bytecode as against the real masters: all of the mod tests and the DLC masters come out
+the same either way. The index is still made from your game files, so it is for your own
+machines and runners, not for publishing.
 
 ## GitHub Action
 
@@ -39,8 +54,8 @@ geckcmp can run in a mod's own CI, on Linux or Windows. It needs your game's mas
 (`FalloutNV.esm` and the DLC masters) and the tables `geckcmp extract` makes, and neither may be
 put in a public repository, so they have to be on the runner already: a
 [self-hosted runner](https://docs.github.com/actions/hosting-your-own-runners), such as a small
-Linux VM you copied them to once. Master names are matched whatever their case, so a copy made
-on Windows works as it is. `extract` reads your `Geck.exe`, so make the tables on Windows once
+Linux VM you copied them to once. The [index](#compiling-without-the-game) can stand in for the
+masters. Master names are matched whatever their case, so a copy made on Windows works as it is. `extract` reads your `Geck.exe`, so make the tables on Windows once
 and copy them over. Keep them in a folder of their own, outside the checkout:
 `actions/checkout` cleans ignored files, `local/` included.
 
