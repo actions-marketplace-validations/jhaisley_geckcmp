@@ -196,7 +196,7 @@ pub fn verify_record(
             detail: first_diff(&out.code, &scda) + &refs_note,
         });
     }
-    let ours: Vec<(u32, String, bool)> = out
+    let mut ours: Vec<(u32, String, bool)> = out
         .vars
         .iter()
         .map(|v| {
@@ -207,7 +207,7 @@ pub fn verify_record(
             )
         })
         .collect();
-    let geck: Vec<(u32, String, bool)> = vars
+    let mut geck: Vec<(u32, String, bool)> = vars
         .iter()
         .map(|v| {
             (
@@ -217,6 +217,10 @@ pub fn verify_record(
             )
         })
         .collect();
+    // xEdit saves local variables sorted by index, the GECK in declaration order; the game
+    // finds them by index, so the order carries no meaning
+    ours.sort();
+    geck.sort();
     if ours != geck {
         return report(Outcome::Mismatch {
             what: "variables".into(),

@@ -123,23 +123,39 @@ pub fn compile_into(
     Ok(Change::Rewritten)
 }
 
-/// Equal apart from SLSD's unused bytes (uninitialized memory in GECK output) and a trailing
-/// terminator on SCTX (some tools add one).
+/// Equal apart from SLSD's unused bytes (uninitialized memory in GECK output), a trailing
+/// terminator on SCTX (some tools add one) and the order of the local variables (xEdit sorts
+/// them by index, the GECK keeps declaration order; the game finds them by index).
 fn same_script(a: &[Subrecord], b: &[Subrecord]) -> bool {
-    let norm = |s: &Subrecord| -> (Vec<u8>, Vec<u8>) {
-        match &s.sig {
-            // only the index (bytes 0..4) and type flag (byte 16) are real data
-            b"SLSD" => {
-                let mut v = s.data.get(..4).unwrap_or(&s.data).to_vec();
-                v.extend(s.data.get(16..17).unwrap_or(&[]));
-                (s.sig.to_vec(), v)
+    let norm = |subs: &[Subrecord]| {
+        let mut rest = Vec::new();
+        let mut vars = Vec::new();
+        let mut i = 0;
+        while i < subs.len() {
+            let s = &subs[i];
+            match &s.sig {
+                // only the index (bytes 0..4) and type flag (byte 16) are real data
+                b"SLSD" => {
+                    let mut v = s.data.get(..4).unwrap_or(&s.data).to_vec();
+                    v.extend(s.data.get(16..17).unwrap_or(&[]));
+                    let name = subs
+                        .get(i + 1)
+                        .filter(|n| &n.sig == b"SCVR")
+                        .map(|n| n.data.clone());
+                    if name.is_some() {
+                        i += 1;
+                    }
+                    vars.push((v, name));
+                }
+                b"SCTX" => {
+                    rest.push((s.sig, s.data.strip_suffix(&[0]).unwrap_or(&s.data).to_vec()))
+                }
+                _ => rest.push((s.sig, s.data.clone())),
             }
-            b"SCTX" => (
-                s.sig.to_vec(),
-                s.data.strip_suffix(&[0]).unwrap_or(&s.data).to_vec(),
-            ),
-            _ => (s.sig.to_vec(), s.data.clone()),
+            i += 1;
         }
+        vars.sort();
+        (rest, vars)
     };
-    a.len() == b.len() && a.iter().zip(b).all(|(x, y)| norm(x) == norm(y))
+    norm(a) == norm(b)
 }
