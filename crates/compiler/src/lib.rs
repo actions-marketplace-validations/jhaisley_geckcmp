@@ -81,6 +81,9 @@ pub struct Prior {
     pub last_index: u32,
     /// The record's reference list (SCRO/SCRV), kept in order; new references are appended.
     pub refs: Vec<RefEntry>,
+    /// The record's compiled code (SCDA), if any. When the list holds a form twice, it shows
+    /// which entry each spelling used (see `compile`).
+    pub code: Vec<u8>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -130,9 +133,61 @@ struct Compiler<'a> {
     loops: Vec<usize>,
     /// Reference entries the code actually uses.
     used: std::collections::HashSet<RefEntry>,
+    /// Which copy (0-based) a spelling takes when its form is in the list more than once.
+    choice: &'a HashMap<String, usize>,
+    /// Spellings that named a form held more than once, with how many copies it has.
+    spellings: Vec<(String, usize)>,
 }
 
+use std::collections::HashMap;
+
+/// Compile `source`, keeping what `prior` holds.
+///
+/// The GECK labels each reference-list entry with the spelling that created it (`player` and
+/// `PlayerREF` are both the player, but can be separate entries) and looks names up by that
+/// label. Labels are not saved, so when a form is held more than once, the choice that
+/// reproduces the record's existing code (`prior.code`) is taken: those are the labels the
+/// GECK had in memory when it last compiled the record. Without one, a fixed rule is used.
 pub fn compile(source: &str, env: &dyn Env, prior: &Prior) -> Result<Compiled, Error> {
+    let none = HashMap::new();
+    let (first, spellings) = compile_once(source, env, prior, &none)?;
+    if prior.code.is_empty() || first.code == prior.code || spellings.is_empty() {
+        return Ok(first);
+    }
+    let score = |code: &[u8]| {
+        let (a, b) = (verify::statements(code), verify::statements(&prior.code));
+        a.iter().zip(&b).take_while(|(x, y)| x == y).count()
+    };
+    let mut best = (score(&first.code), first);
+    // every assignment of spelling -> copy, up to a sane number of combinations
+    let combos: usize = spellings.iter().map(|s| s.1).product();
+    for n in 0..combos.min(256) {
+        let mut rest = n;
+        let mut choice = HashMap::new();
+        for (name, copies) in &spellings {
+            choice.insert(name.clone(), rest % copies);
+            rest /= copies;
+        }
+        let Ok((out, _)) = compile_once(source, env, prior, &choice) else {
+            continue;
+        };
+        if out.code == prior.code {
+            return Ok(out);
+        }
+        let sc = score(&out.code);
+        if sc > best.0 {
+            best = (sc, out);
+        }
+    }
+    Ok(best.1)
+}
+
+fn compile_once(
+    source: &str,
+    env: &dyn Env,
+    prior: &Prior,
+    choice: &HashMap<String, usize>,
+) -> Result<(Compiled, Vec<(String, usize)>), Error> {
     let mut c = Compiler {
         env,
         out: Compiled {
@@ -153,6 +208,8 @@ pub fn compile(source: &str, env: &dyn Env, prior: &Prior) -> Result<Compiled, E
         ifs: Vec::new(),
         loops: Vec::new(),
         used: Default::default(),
+        choice,
+        spellings: Vec::new(),
     };
     for (n, line) in source.lines().enumerate() {
         let toks = tokenize(line).map_err(|m| Error {
@@ -176,7 +233,7 @@ pub fn compile(source: &str, env: &dyn Env, prior: &Prior) -> Result<Compiled, E
         .unwrap_or(0)
         .max(prior.last_index);
     c.out.unused_refs = c.out.refs.len() - c.used.len();
-    Ok(c.out)
+    Ok((c.out, c.spellings))
 }
 
 fn push_u16(b: &mut Vec<u8>, v: u16) {
@@ -262,6 +319,30 @@ impl Compiler<'_> {
         len16(i + 1)
     }
 
+    /// Reference index for a form named `name`. When the list holds the form more than once,
+    /// the copy comes from `choice` (see `compile`), else from the default rule: the first copy,
+    /// or the last when `last` (bare forms in expressions, and `PlayerREF`).
+    fn form_ref(&mut self, name: &str, form_id: u32, last: bool) -> R<u16> {
+        let entry = RefEntry::Form(form_id);
+        let copies: Vec<usize> = (0..self.out.refs.len())
+            .filter(|&i| self.out.refs[i] == entry)
+            .collect();
+        if copies.len() < 2 {
+            return self.reference_at(entry, last);
+        }
+        let key = name.to_ascii_lowercase();
+        if !self.spellings.iter().any(|s| s.0 == key) {
+            self.spellings.push((key.clone(), copies.len()));
+        }
+        let pick = match self.choice.get(&key) {
+            Some(&k) => copies[k.min(copies.len() - 1)],
+            None if last => *copies.last().unwrap(),
+            None => copies[0],
+        };
+        self.used.insert(entry);
+        len16(pick + 1)
+    }
+
     /// Reference index for a name used as an object: a ref variable or a form.
     fn ref_for(&mut self, name: &str) -> R<u16> {
         if let Some(v) = self.var(name) {
@@ -274,8 +355,7 @@ impl Compiler<'_> {
             .ok_or_else(|| format!("unknown object {name}"))?;
         // `player` and `PlayerREF` are both the player (0x14), but the GECK can hold them as two
         // list entries: the keyword takes the first match, the editor ID the last
-        let last = name.eq_ignore_ascii_case("playerref");
-        self.reference_at(RefEntry::Form(f.form_id), last)
+        self.form_ref(name, f.form_id, name.eq_ignore_ascii_case("playerref"))
     }
 
     fn statement(&mut self, t: &[Tok]) -> R<()> {
@@ -737,8 +817,7 @@ impl Compiler<'_> {
                     return self.call(&cmd, t, pos, out);
                 }
                 if let Some(f) = self.env.form(name) {
-                    let r =
-                        self.reference_at(RefEntry::Form(f.form_id), f.kind != FormKind::Global)?;
+                    let r = self.form_ref(name, f.form_id, f.kind != FormKind::Global)?;
                     out.push(if f.kind == FormKind::Global {
                         b'G'
                     } else {
@@ -814,7 +893,9 @@ fn split_args(t: &[Tok]) -> R<Vec<Vec<Tok>>> {
     let mut i = 0;
     while i < t.len() {
         match &t[i] {
-            Tok::Op(o) if o == "," => i += 1,
+            // the GECK's argument parser treats a colon as a separator, like a comma
+            // (`ShowMessage SomeMSG:` with a typo for `;`)
+            Tok::Op(o) if o == "," || o == ":" => i += 1,
             Tok::Op(o) if o == "(" => {
                 let end = nvse::matching_paren(t, i)?;
                 args.push(t[i..=end].to_vec());

@@ -9,7 +9,7 @@
 
 use crate::env::FormKind;
 use crate::lexer::Tok;
-use crate::{len16, push_u16, Compiler, RefEntry, VarKind, R};
+use crate::{len16, push_u16, Compiler, VarKind, R};
 use geckcmp_tables::{Command, ParseKind};
 
 /// Binary operators: (text, operator type, precedence, right-associative).
@@ -285,8 +285,7 @@ impl Compiler<'_> {
                 }
                 if let Some(f) = self.env.form(name) {
                     // like vanilla `Z`, a bare form takes the last of duplicate list entries
-                    let r =
-                        self.reference_at(RefEntry::Form(f.form_id), f.kind != FormKind::Global)?;
+                    let r = self.form_ref(name, f.form_id, f.kind != FormKind::Global)?;
                     let mut out = vec![if f.kind == FormKind::Global {
                         b'G'
                     } else {

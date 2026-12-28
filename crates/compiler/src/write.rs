@@ -32,6 +32,11 @@ pub fn prior_of(subs: &[Subrecord], rec: &Record) -> Prior {
                 _ => None,
             })
             .collect(),
+        code: subs
+            .iter()
+            .find(|s| &s.sig == b"SCDA")
+            .map(|s| s.data.clone())
+            .unwrap_or_default(),
     }
 }
 

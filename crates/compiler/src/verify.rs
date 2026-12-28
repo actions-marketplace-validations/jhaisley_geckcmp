@@ -30,7 +30,7 @@ fn u32le(b: &[u8], at: usize) -> u32 {
 }
 
 /// Split bytecode into statements (a `1C 00 idx` reference prefix stays with its command).
-fn statements(code: &[u8]) -> Vec<&[u8]> {
+pub(crate) fn statements(code: &[u8]) -> Vec<&[u8]> {
     let mut out = Vec::new();
     let mut p = 0;
     while p + 4 <= code.len() {
@@ -130,6 +130,7 @@ pub fn verify_record(
         vars: vars.iter().map(|v| (v.name.clone(), v.index)).collect(),
         last_index: u32le(&schr, 12),
         refs: geck_refs.clone(),
+        code: scda.clone(),
     };
     let text: String = source.iter().map(|&b| b as char).collect();
     let report = |outcome| {
