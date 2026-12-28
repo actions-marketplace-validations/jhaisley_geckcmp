@@ -5,7 +5,7 @@ bytecode, variables, references and header the plugin holds (see
 [known-differences.md](known-differences.md) for how matching works). Mods compiled by the GECK
 with xNVSE are a real-world test of the xNVSE syntax beyond the vanilla masters.
 
-**Mods tested:** 35 plugins with scripts, on 2026-12-28 with geckcmp HEAD. 5,665 of 5,713
+**Mods tested:** 35 plugins with scripts, on 2026-12-28 with geckcmp HEAD. 5,667 of 5,713
 scripts identical (99.2%).
 
 | Mod (folder) | Plugin | Identical | Main reasons for the rest |
@@ -42,7 +42,7 @@ scripts identical (99.2%).
 | The Mod Configuration Menu | The Mod Configuration Menu.esp | 5 / 5 |  |
 | Unofficial Patch NVSE Plus | Unofficial Patch NVSE Plus.esp | 70 / 70 |  |
 | Vanessa | VanessaFollowerNV.esm | 305 / 308 | `GetSecondsPassed` in expression (1); unknown command (1); unknown object (1) |
-| Vanilla UI Plus (New Vegas) | Vanilla UI Plus.esp | 5 / 7 | unknown block type _Function (1); unknown object (1) |
+| Vanilla UI Plus (New Vegas) | Vanilla UI Plus.esp | 7 / 7 |  |
 | YUP - Base Game and All DLC | YUP - Base Game + All DLC.esm | 923 / 924 | header differs (1) |
 | YUPDate | YUPDate.esm | 127 / 131 | bytecode differs (4) |
 
