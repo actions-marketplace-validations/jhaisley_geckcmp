@@ -757,3 +757,18 @@ fn let_inside_an_expression_is_a_call() {
     let let_op = 0x1539u16.to_le_bytes();
     assert!(has(&c, &[b'X', 0, 0, let_op[0], let_op[1]]), "{c:02x?}");
 }
+
+#[test]
+fn underscore_block_compiles_with_the_compiler_override() {
+    let src = "scn TestScript\r\nshort x\r\nbegin _GameMode\r\nTestNum x 2\r\nend\r\n";
+    let c = compile(src, &Mock::new(), &Prior::default()).unwrap().code;
+    // @PushExecutionContext after the header, @PopExecutionContext before End
+    assert!(has(&c, &[0x4D, 0x15, 0, 0]), "{c:02x?}");
+    assert!(has(&c, &[0x4E, 0x15, 0, 0, 0x11, 0]), "{c:02x?}");
+    // arguments are xNVSE expressions: FFFF, then the count
+    let op = OP_NUM.to_le_bytes();
+    assert!(
+        has(&c, &[op[0], op[1]]) && has(&c, &[0xFF, 0xFF, 2]),
+        "{c:02x?}"
+    );
+}

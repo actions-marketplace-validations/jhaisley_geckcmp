@@ -125,6 +125,11 @@ from the Steam masters in known-differences.md.
   takes the `$` as a one-character argument and the parentheses as the next one.
 - `let` inside an expression (`eval x > 1 && (let s += "+")`), a call to `let` with the same
   arguments as the statement.
+- `_` blocks (`Begin _Function`, `Begin _MenuMode 1003`), xNVSE's compiler override: the block
+  starts with `@PushExecutionContext` and ends with `@PopExecutionContext`, and every command's
+  arguments are xNVSE expressions (marked FFFF, or FEFF for the block's own), so `GetAV iAV`
+  can take an actor value from a variable.
+- A number for xNVSE's any-form parameter is a FormID in hex (`GetPerkModifier 56 0 player 1`).
 
 ## Running it
 

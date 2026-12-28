@@ -151,6 +151,8 @@ struct Compiler<'a> {
     lambda_depth: usize,
     /// Variables declared again inside the lambdas being compiled.
     scoped: Vec<Var>,
+    /// For each open block, whether it is a `_` block (xNVSE's compiler override).
+    overrides: Vec<bool>,
 }
 
 use std::collections::HashMap;
@@ -225,6 +227,7 @@ fn compile_once(
         spellings: Vec::new(),
         lambda_depth: 0,
         scoped: Vec::new(),
+        overrides: Vec::new(),
     };
     // a statement with an unclosed `(` goes on over the next lines (an inline
     // `(begin function {} ... end)`); the lines are kept apart by NEWLINE tokens
@@ -480,6 +483,10 @@ impl Compiler<'_> {
             "continue" | "break" => self.loop_jump(&head, &t[1..]),
             "begin" => self.begin(&t[1..]),
             "end" => {
+                if self.overrides.pop() == Some(true) {
+                    // @PopExecutionContext
+                    self.emit(0x154E, &[])?;
+                }
                 self.emit(0x11, &[])?;
                 let (field, start) = self.blocks.pop().ok_or("End without Begin")?;
                 let len = u32::try_from(self.out.code.len() - start).map_err(|e| e.to_string())?;
@@ -648,6 +655,11 @@ impl Compiler<'_> {
             .first()
             .and_then(Tok::ident)
             .ok_or("Begin needs a block type")?;
+        // `Begin _Function`: the block compiles with xNVSE's compiler override
+        let (name, overrides) = match name.strip_prefix('_') {
+            Some(rest) if !rest.is_empty() => (rest, true),
+            _ => (name, false),
+        };
         let block = self
             .env
             .block(name)
@@ -662,12 +674,24 @@ impl Compiler<'_> {
         if block.name.eq_ignore_ascii_case("Function") {
             p.extend(self.function_params(&t[1..])?);
         } else {
-            p.extend(self.arguments(&block, &t[1..])?);
+            if overrides && !block.params.is_empty() {
+                // a `_` block's own arguments are xNVSE expressions, marked FEFF
+                let mut pos = 1;
+                p.extend_from_slice(&[0xFE, 0xFF]);
+                p.extend(self.expression_args(&block, t, &mut pos)?);
+            } else {
+                p.extend(self.arguments(&block, &t[1..])?);
+            }
         }
         // statement header (4 bytes) + event code (2) = where the length field starts
         let field = self.out.code.len() + 4 + 2;
         self.emit(0x10, &p)?;
         self.blocks.push((field, self.out.code.len()));
+        self.overrides.push(overrides);
+        if overrides {
+            // @PushExecutionContext
+            self.emit(0x154D, &[])?;
+        }
         Ok(())
     }
 
@@ -761,6 +785,17 @@ impl Compiler<'_> {
         {
             let mut pos = 1;
             let a = self.command_args_at(&cmd, rest, &mut pos, false)?;
+            if pos != rest.len() {
+                return Err(format!(
+                    "unexpected {} in {} arguments",
+                    rest[pos].text(),
+                    cmd.name
+                ));
+            }
+            a
+        } else if self.overridden(&cmd) {
+            let mut pos = 1;
+            let a = self.override_args(&cmd, rest, &mut pos)?;
             if pos != rest.len() {
                 return Err(format!(
                     "unexpected {} in {} arguments",
@@ -958,6 +993,17 @@ impl Compiler<'_> {
                     return Err(format!("bad number {text}"));
                 }
             }
+            // xNVSE's any-form parameter takes a number as a FormID in hex (`... player 1`)
+            0x3D if self.var(&text).is_none()
+                && self.form(&text).is_none()
+                && !text.is_empty()
+                && text.bytes().all(|b| b.is_ascii_hexdigit()) =>
+            {
+                p.push(b'r');
+                let id = u32::from_str_radix(&text, 16).map_err(|e| e.to_string())?;
+                let r = self.reference(RefEntry::Form(id))?;
+                push_u16(&mut p, r);
+            }
             _ => {
                 p.push(b'r');
                 let r = self.ref_for(&text)?;
@@ -1084,6 +1130,14 @@ impl Compiler<'_> {
         {
             // e.g. `if eval (a == b)`: xNVSE arguments inside a vanilla expression
             let a = self.command_args_at(cmd, t, pos, false)?;
+            out.push(b'X');
+            push_u16(out, u16::try_from(cmd.opcode).map_err(|e| e.to_string())?);
+            push_u16(out, len16(a.len())?);
+            out.extend(a);
+            return Ok(());
+        }
+        if self.overridden(cmd) {
+            let a = self.override_args(cmd, t, pos)?;
             out.push(b'X');
             push_u16(out, u16::try_from(cmd.opcode).map_err(|e| e.to_string())?);
             push_u16(out, len16(a.len())?);

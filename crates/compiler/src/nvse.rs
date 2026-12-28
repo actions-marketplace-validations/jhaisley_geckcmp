@@ -238,6 +238,7 @@ impl Compiler<'_> {
         let code = std::mem::take(&mut self.out.code);
         let stmts = self.stmts;
         let blocks = std::mem::take(&mut self.blocks);
+        let overrides = std::mem::take(&mut self.overrides);
         let ifs = std::mem::take(&mut self.ifs);
         let loops = std::mem::take(&mut self.loops);
         self.lambda_depth += 1;
@@ -255,6 +256,7 @@ impl Compiler<'_> {
         let inner = std::mem::replace(&mut self.out.code, code);
         self.stmts = stmts;
         self.blocks = blocks;
+        self.overrides = overrides;
         self.ifs = ifs;
         self.loops = loops;
         built?;
@@ -515,6 +517,9 @@ impl Compiler<'_> {
                 a.extend(sized(expr)?);
                 Ok(a)
             }
+            // in a `_` block (xNVSE's compiler override) a command's arguments are xNVSE
+            // expressions: FFFF, then the count and each sized expression
+            _ if nvse && self.overridden(cmd) => self.override_args(cmd, t, pos),
             _ => {
                 // standard arguments: one token each (or obj.var), up to the parameter count
                 let mut flat: Vec<Tok> = Vec::new();
@@ -570,8 +575,33 @@ impl Compiler<'_> {
         }
     }
 
+    /// Inside a `_` block (xNVSE's compiler override), does `cmd` take its arguments as
+    /// xNVSE expressions?
+    pub(crate) fn overridden(&self, cmd: &Command) -> bool {
+        self.overrides.last() == Some(&true)
+            && !cmd.params.is_empty()
+            && matches!(cmd.parse, ParseKind::Vanilla | ParseKind::Nvse)
+    }
+
+    /// Compiler-override arguments: FFFF, then the count and each sized xNVSE expression.
+    pub(crate) fn override_args(
+        &mut self,
+        cmd: &Command,
+        t: &[Tok],
+        pos: &mut usize,
+    ) -> R<Vec<u8>> {
+        let mut out = vec![0xFF, 0xFF];
+        out.extend(self.expression_args(cmd, t, pos)?);
+        Ok(out)
+    }
+
     /// Expression-style arguments: u8 count, then each argument as a sized xNVSE expression.
-    fn expression_args(&mut self, cmd: &Command, t: &[Tok], pos: &mut usize) -> R<Vec<u8>> {
+    pub(crate) fn expression_args(
+        &mut self,
+        cmd: &Command,
+        t: &[Tok],
+        pos: &mut usize,
+    ) -> R<Vec<u8>> {
         let mut args = Vec::new();
         // `eval iTemp = iTemp * 2`, `if eval n := ListGetCount L`: eval's one argument is a
         // whole expression, assignments included
