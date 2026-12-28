@@ -15,6 +15,7 @@ const OP_PING: u16 = 0x1201;
 const OP_STAT: u16 = 0x1202;
 const OP_MSG: u16 = 0x1203;
 const OP_LOOKUP: u16 = 0x1204;
+const OP_SET_DOUBLE: u16 = 0x1205;
 // xNVSE opcodes, as in its command table
 const OP_WHILE: u16 = 0x153B;
 const OP_LOOP: u16 = 0x153C;
@@ -68,6 +69,13 @@ impl Mock {
                 ParseKind::Vanilla,
             ),
             command("TestPing", OP_PING, vec![], ParseKind::Vanilla),
+            // a string and an xNVSE double (type 0x2C), like JIP's AuxVarSetFlt
+            command(
+                "TestSetDouble",
+                OP_SET_DOUBLE,
+                vec![param(0x00), param(0x2C)],
+                ParseKind::Nvse,
+            ),
             // a string (type 0x00)
             command(
                 "TestLookup",
@@ -416,4 +424,21 @@ fn inline_function_statements_do_not_count_toward_outer_jumps() {
         u16::from_le_bytes([c[at + 4], c[at + 5]])
     };
     assert_eq!(jump(&lambda), jump(&plain));
+}
+
+#[test]
+fn double_arguments_are_written_like_floats() {
+    // count 2, the string (length, bytes), then `z` and the number as an f64
+    let mut want = OP_SET_DOUBLE.to_le_bytes().to_vec();
+    let mut p = vec![2, 0, 3, 0];
+    p.extend_from_slice(b"*_a");
+    p.push(b'z');
+    p.extend_from_slice(&1.0f64.to_le_bytes());
+    want.extend_from_slice(&(p.len() as u16).to_le_bytes());
+    want.extend(p);
+    let c = code("TestSetDouble \"*_a\" 1");
+    assert!(has(&c, &want), "{c:02x?}\nwant {want:02x?}");
+    // a variable is written as a variable
+    let v = code("float f\r\nTestSetDouble \"*_a\" f");
+    assert!(has(&v, &[b'f', 1, 0]), "{v:02x?}");
 }

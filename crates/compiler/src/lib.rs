@@ -804,12 +804,13 @@ impl Compiler<'_> {
                 })?;
                 push_u16(&mut p, v);
             }
-            0x01 | 0x17 | 0x02 => {
+            // integer, short, float, and xNVSE double (0x2C, written like a float)
+            0x01 | 0x17 | 0x02 | 0x2C => {
                 if let Some(v) = self.var(&text) {
                     p.push(v.kind.code());
                     push_u16(&mut p, len16(v.index as usize)?);
                 } else if let Ok(x) = text.parse::<f64>() {
-                    if type_id == 0x02 {
+                    if matches!(type_id, 0x02 | 0x2C) {
                         p.push(b'z');
                         p.extend_from_slice(&x.to_le_bytes());
                     } else {
