@@ -407,8 +407,37 @@ impl Compiler<'_> {
                 self.emit(0x19, &[])
             }
             "return" => self.emit(0x1E, &[]),
-            _ => self.command_statement(t),
+            _ => match self.bare_assignment(t) {
+                // xNVSE: `x = expr` (or `x += expr`...) is `let x := expr`
+                Some(t) => self.let_statement(&t),
+                None => self.command_statement(t),
+            },
         }
+    }
+
+    /// A statement that is an assignment without `let`: the tokens to compile as a `let`
+    /// (`=` becomes `:=`), or None for an ordinary command line.
+    fn bare_assignment(&self, t: &[Tok]) -> Option<Vec<Tok>> {
+        let head = t.first()?.ident()?;
+        if self.env.command(head).is_some() && self.var(head).is_none() {
+            return None;
+        }
+        let mut depth = 0i32;
+        for (i, tok) in t.iter().enumerate() {
+            match tok.text() {
+                "(" | "[" | "{" => depth += 1,
+                ")" | "]" | "}" => depth -= 1,
+                "=" | ":=" | "+=" | "-=" | "*=" | "/=" if depth == 0 && i > 0 => {
+                    let mut out = t.to_vec();
+                    if tok.is_op("=") {
+                        out[i] = Tok::Op(":=".into());
+                    }
+                    return Some(out);
+                }
+                _ => {}
+            }
+        }
+        None
     }
 
     /// Patch the jump count of the innermost open if/elseif/else branch.
