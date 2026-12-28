@@ -49,11 +49,6 @@ scripts identical (95.7%).
 "Fixed ESMs" are VNV's patched copies of the vanilla masters, so their counts differ slightly
 from the Steam masters in known-differences.md.
 
-Not checked:
-
-- Advanced Recon Gear-Locations Doc Mitchell.esp (Advanced Recon Gear - Doc Mitchell Stash (CHEAT)): master Advanced Recon Gear.esm not found next to the plugin or in the data folders.
-- Plugins with no scripts: Advanced Recon Armor.esp, Atmospheric Lighting Tweaks.esp, Bouncing Natural Breasts.esp, DIM TYPE3clothesRETAIL.esp, fixy crap ue.esp, FNV FaceGen Fix.esp, Goodies - Better Brotherhood Patch.esp, Goodies - Simple Character Expansions Patch.esp, HighPriorityLOD.esp, Landscape Disposition Fix.esm, Landscape Texture Improvements - YUP Patch.esm, Landscape Texture Improvements.esm, ModTest2.esp, MojaveDelight.esp, NVMIM - YUP Patch.esp, NVMIM - YUPDate Patch.esp, NVMIM.esp, Placement Fixes.esm, Simple Character Expansions.esm, Strip Lights Region Fix.esm, TreeLOD_Vanilla.esp, VNV LOD Plugins.esp.
-
 ## What the failures are
 
 - **Newer xNVSE syntax not supported yet:** `continue` and `break`, commas between `Call`
