@@ -149,6 +149,8 @@ use std::collections::HashMap;
 /// reproduces the record's existing code (`prior.code`) is taken: those are the labels the
 /// GECK had in memory when it last compiled the record. Without one, a fixed rule is used.
 pub fn compile(source: &str, env: &dyn Env, prior: &Prior) -> Result<Compiled, Error> {
+    // some tools store the source with a terminator; the text ends there
+    let source = source.split('\0').next().unwrap_or_default();
     let none = HashMap::new();
     let (first, spellings) = compile_once(source, env, prior, &none)?;
     if prior.code.is_empty() || first.code == prior.code || spellings.is_empty() {
