@@ -14,6 +14,7 @@ const OP_GIVE: u16 = 0x1200;
 const OP_PING: u16 = 0x1201;
 const OP_STAT: u16 = 0x1202;
 const OP_MSG: u16 = 0x1203;
+const OP_LOOKUP: u16 = 0x1204;
 // xNVSE opcodes, as in its command table
 const OP_WHILE: u16 = 0x153B;
 const OP_LOOP: u16 = 0x153C;
@@ -64,6 +65,13 @@ impl Mock {
                 ParseKind::Vanilla,
             ),
             command("TestPing", OP_PING, vec![], ParseKind::Vanilla),
+            // a string (type 0x00)
+            command(
+                "TestLookup",
+                OP_LOOKUP,
+                vec![param(0x00)],
+                ParseKind::Vanilla,
+            ),
             command(
                 "TestGetStat",
                 OP_STAT,
@@ -133,6 +141,13 @@ impl Env for Mock {
             *self.forms.get(&lower)?
         };
         Some(Form {
+            form_id,
+            kind: FormKind::Other,
+        })
+    }
+
+    fn form_by_id(&self, form_id: u32) -> Option<Form> {
+        (form_id == PLAYER || self.forms.values().any(|&f| f == form_id)).then_some(Form {
             form_id,
             kind: FormKind::Other,
         })
@@ -297,4 +312,25 @@ fn typed_function_parameters_declare_variables() {
     );
     assert_eq!(both.code, plain.code);
     assert_eq!(both.vars, plain.vars);
+}
+
+#[test]
+fn hex_form_ids_name_forms() {
+    // bare: 6 to 8 hex digits, when no editor ID matches
+    assert_eq!(code("TestGive 01000800 3"), code("TestGive TestItem 3"));
+    let short = "scn T\r\nbegin GameMode\r\nTestGive 800 3\r\nend\r\n";
+    assert!(compile(short, &Mock::new(), &Prior::default()).is_err());
+    // quoted, any length: before a `.`, and as an operand in a vanilla expression
+    assert_eq!(code("\"1000800\".TestPing"), code("TestItem.TestPing"));
+    assert_eq!(
+        code("ref r\r\nset r to \"01000800\""),
+        code("ref r\r\nset r to TestItem")
+    );
+    // after a command it is a string argument, even when a record has that FormID
+    // (TestLookup takes a string: its argument is written as text, length then bytes)
+    let as_arg = code("ref r\r\nset r to TestLookup \"01000800\"");
+    assert!(has(&as_arg, b"\x08\x0001000800"), "{as_arg:02x?}");
+    // a quoted FormID with no record stays a string
+    let none = "scn T\r\nbegin GameMode\r\n\"1000900\".TestPing\r\nend\r\n";
+    assert!(compile(none, &Mock::new(), &Prior::default()).is_err());
 }

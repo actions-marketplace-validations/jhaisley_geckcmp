@@ -22,6 +22,8 @@ pub trait Env {
     fn command(&self, name: &str) -> Option<&Command>;
     fn block(&self, name: &str) -> Option<&Command>;
     fn form(&self, editor_id: &str) -> Option<Form>;
+    /// An existing record by FormID (in the target's index space).
+    fn form_by_id(&self, form_id: u32) -> Option<Form>;
     /// Variables of the script attached to a quest or to a reference's base object.
     fn script_vars(&self, form_id: u32) -> Option<Vec<Var>>;
     /// Index of a named value (actor value, animation group...) for a parameter type.
@@ -154,14 +156,11 @@ impl Env for Project<'_> {
             });
         }
         let f = self.load_order.lookup(editor_id)?;
-        Some(Form {
-            form_id: f.form_id,
-            kind: if &f.sig == b"GLOB" {
-                FormKind::Global
-            } else {
-                FormKind::Other
-            },
-        })
+        Some(form_of(f.form_id, f.sig))
+    }
+
+    fn form_by_id(&self, form_id: u32) -> Option<Form> {
+        Some(form_of(form_id, self.load_order.record(form_id)?.sig))
     }
 
     fn script_vars(&self, form_id: u32) -> Option<Vec<Var>> {
@@ -191,4 +190,24 @@ impl Env for Project<'_> {
     fn enum_value(&self, type_id: u32, name: &str) -> Option<u16> {
         self.enums.get(&type_id)?.get(&name.to_lowercase()).copied()
     }
+}
+
+fn form_of(form_id: u32, sig: [u8; 4]) -> Form {
+    Form {
+        form_id,
+        kind: if &sig == b"GLOB" {
+            FormKind::Global
+        } else {
+            FormKind::Other
+        },
+    }
+}
+
+/// A FormID written as 6 to 8 hex digits (`0010AF14`, `15F316`). Shorter text is never read as
+/// one, so names like `f` or numbers like `20` stay what they are.
+pub fn hex_form_id(text: &str) -> Option<u32> {
+    if !(6..=8).contains(&text.len()) || !text.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    u32::from_str_radix(text, 16).ok()
 }

@@ -349,7 +349,6 @@ impl Compiler<'_> {
             return self.reference(RefEntry::Var(idx));
         }
         let f = self
-            .env
             .form(name)
             .ok_or_else(|| format!("unknown object {name}"))?;
         // `player` and `PlayerREF` are both the player (0x14), but the GECK can hold them as two
@@ -358,6 +357,8 @@ impl Compiler<'_> {
     }
 
     fn statement(&mut self, t: &[Tok]) -> R<()> {
+        let quoted = self.quoted_form_ids(t);
+        let t = quoted.as_deref().unwrap_or(t);
         let head = t[0].text().to_ascii_lowercase();
         match head.as_str() {
             "scn" | "scriptname" => self.emit(0x1D, &[]),
@@ -414,6 +415,54 @@ impl Compiler<'_> {
                 None => self.command_statement(t),
             },
         }
+    }
+
+    /// The GECK reads a quoted FormID (`"127EAC"`, `"84247"`) as the object it names: before a `.`
+    /// (`"127EAC".Disable`, `"15F316".bDoOnce`) and as an operand in a vanilla `set` or `if`
+    /// expression. Those strings become names; None when there are none. Only text that is a
+    /// FormID of an existing record counts, and xNVSE expressions (`eval`, `let`) keep strings.
+    fn quoted_form_ids(&self, t: &[Tok]) -> Option<Vec<Tok>> {
+        let head = t.first()?.text().to_ascii_lowercase();
+        let vanilla_expr = matches!(head.as_str(), "set" | "if" | "elseif")
+            && !t
+                .get(1)
+                .is_some_and(|x| x.text().eq_ignore_ascii_case("eval"));
+        let mut out: Option<Vec<Tok>> = None;
+        for (i, tok) in t.iter().enumerate() {
+            let Tok::Str(s) = tok else { continue };
+            let before_dot = t.get(i + 1).is_some_and(|x| x.is_op("."));
+            // an operand follows an operator, `(`, `to` or the `if`; after a command or another
+            // argument it is a string argument (`GetFormFromMod "x.esm" "11BBFE"`)
+            let operand = vanilla_expr
+                && i > 0
+                && match &t[i - 1] {
+                    Tok::Op(o) => o != ")" && o != "]",
+                    // `if "1000800" == r`, `set r to "1000800"`
+                    Tok::Ident(w) => i == 1 || w.eq_ignore_ascii_case("to"),
+                    _ => false,
+                };
+            // quoted, any length of hex will do (`"84247"`); as a name it is padded to 8
+            let Some(id) = (before_dot || operand)
+                .then(|| env::hex_form_id(&format!("{s:0>8}")))
+                .flatten()
+            else {
+                continue;
+            };
+            let name = format!("{id:08X}");
+            if s.is_empty() || s.len() > 8 || self.form(&name).is_none() {
+                continue;
+            }
+            out.get_or_insert_with(|| t.to_vec())[i] = Tok::Ident(name);
+        }
+        out
+    }
+
+    /// A form by editor ID or, when no editor ID matches, by a FormID written as 6 to 8 hex
+    /// digits (`0010AF14`), as the GECK reads it.
+    fn form(&self, name: &str) -> Option<env::Form> {
+        self.env
+            .form(name)
+            .or_else(|| self.env.form_by_id(env::hex_form_id(name)?))
     }
 
     /// A statement that is an assignment without `let`: the tokens to compile as a `let`
@@ -501,7 +550,7 @@ impl Compiler<'_> {
                     push_u16(&mut p, len16(var.index as usize)?);
                     return Ok(p);
                 }
-                match self.env.form(v) {
+                match self.form(v) {
                     Some(f) if f.kind == FormKind::Global => {
                         let mut p = vec![b'G'];
                         let r = self.reference(RefEntry::Form(f.form_id))?;
@@ -519,7 +568,6 @@ impl Compiler<'_> {
     /// The reference index of `obj` and its script's variable `var`.
     fn remote(&mut self, obj: &str, var: &str) -> R<(u16, Var)> {
         let form = self
-            .env
             .form(obj)
             .ok_or_else(|| format!("unknown object {obj}"))?;
         let vars = self
@@ -537,7 +585,6 @@ impl Compiler<'_> {
     /// `r` + reference index + variable code + index, for `obj.var`.
     fn remote_var(&mut self, obj: &str, var: &str) -> R<Vec<u8>> {
         let form = self
-            .env
             .form(obj)
             .ok_or_else(|| format!("unknown object {obj}"))?;
         let vars = self
@@ -670,7 +717,7 @@ impl Compiler<'_> {
                         p.push(var.kind.code());
                         push_u16(&mut p, len16(var.index as usize)?);
                     } else {
-                        match self.env.form(name) {
+                        match self.form(name) {
                             Some(f) if f.kind == FormKind::Global => {
                                 p.push(b'G');
                                 let r = self.reference(RefEntry::Form(f.form_id))?;
@@ -735,7 +782,7 @@ impl Compiler<'_> {
                         p.push(b'n');
                         p.extend_from_slice(&(x as i32).to_le_bytes());
                     }
-                } else if let Some(f) = self.env.form(&text) {
+                } else if let Some(f) = self.form(&text) {
                     // a global variable as a number
                     let r = self.reference(RefEntry::Form(f.form_id))?;
                     p.push(if f.kind == FormKind::Global {
@@ -845,7 +892,7 @@ impl Compiler<'_> {
                 if let Some(cmd) = self.env.command(name).cloned() {
                     return self.call(&cmd, t, pos, out);
                 }
-                if let Some(f) = self.env.form(name) {
+                if let Some(f) = self.form(name) {
                     let r = self.form_ref(name, f.form_id, f.kind != FormKind::Global)?;
                     out.push(if f.kind == FormKind::Global {
                         b'G'

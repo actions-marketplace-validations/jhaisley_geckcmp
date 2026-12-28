@@ -281,7 +281,7 @@ impl Compiler<'_> {
                 Ok(out)
             }
             Tok::Ident(name) => {
-                let is_object = self.var(name).is_some() || self.env.form(name).is_some();
+                let is_object = self.var(name).is_some() || self.form(name).is_some();
                 if !is_object {
                     if let Some(cmd) = self.env.command(name).cloned() {
                         // a command; a following `.Cmd` is handled as a call on its result
@@ -308,7 +308,7 @@ impl Compiler<'_> {
                 if let Some(cmd) = self.env.command(name).cloned() {
                     return self.nv_call(&cmd, 0, t, pos);
                 }
-                if let Some(f) = self.env.form(name) {
+                if let Some(f) = self.form(name) {
                     // like vanilla `Z`, a bare form takes the last of duplicate list entries
                     let r = self.form_ref(name, f.form_id, f.kind != FormKind::Global)?;
                     let mut out = vec![if f.kind == FormKind::Global {
