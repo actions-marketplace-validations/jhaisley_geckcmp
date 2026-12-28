@@ -46,6 +46,43 @@ pub(crate) fn statements(code: &[u8]) -> Vec<&[u8]> {
     out
 }
 
+/// A statement with a Begin block's length field zeroed: the length only echoes the rest of
+/// the block, so it changes whenever any line in the block does.
+fn without_block_length(stmt: &[u8]) -> std::borrow::Cow<'_, [u8]> {
+    if stmt.len() >= 10 && stmt[0] == 0x10 && stmt[1] == 0 {
+        let mut s = stmt.to_vec();
+        s[6..10].fill(0);
+        s.into()
+    } else {
+        stmt.into()
+    }
+}
+
+/// How alike two pieces of bytecode are: the statements they have in common, in order (longest
+/// common subsequence, so an inserted line costs one statement, not every one after it), then
+/// the statements equal at the same position. Begin block lengths are ignored.
+pub(crate) fn shared_statements(a: &[u8], b: &[u8]) -> (usize, usize) {
+    let a: Vec<_> = statements(a)
+        .into_iter()
+        .map(without_block_length)
+        .collect();
+    let b: Vec<_> = statements(b)
+        .into_iter()
+        .map(without_block_length)
+        .collect();
+    let in_place = a.iter().zip(&b).filter(|(x, y)| x == y).count();
+    let mut row = vec![0usize; b.len() + 1];
+    for x in &a {
+        let mut diag = 0;
+        for (j, y) in b.iter().enumerate() {
+            let up = row[j + 1];
+            row[j + 1] = if x == y { diag + 1 } else { up.max(row[j]) };
+            diag = up;
+        }
+    }
+    (row[b.len()], in_place)
+}
+
 fn hex(b: &[u8]) -> String {
     b.iter()
         .map(|x| format!("{x:02x}"))

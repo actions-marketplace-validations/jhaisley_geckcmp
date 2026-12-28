@@ -154,10 +154,7 @@ pub fn compile(source: &str, env: &dyn Env, prior: &Prior) -> Result<Compiled, E
     if prior.code.is_empty() || first.code == prior.code || spellings.is_empty() {
         return Ok(first);
     }
-    let score = |code: &[u8]| {
-        let (a, b) = (verify::statements(code), verify::statements(&prior.code));
-        a.iter().zip(&b).take_while(|(x, y)| x == y).count()
-    };
+    let score = |code: &[u8]| verify::shared_statements(code, &prior.code);
     let mut best = (score(&first.code), first);
     // every assignment of spelling -> copy, up to a sane number of combinations
     let combos: usize = spellings.iter().map(|s| s.1).product();
