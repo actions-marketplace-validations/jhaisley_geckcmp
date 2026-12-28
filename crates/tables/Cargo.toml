@@ -1,0 +1,11 @@
+[package]
+name = "geckcmp-tables"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+geckcmp-esp = { path = "../esp" }

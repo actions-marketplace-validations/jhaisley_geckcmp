@@ -1,0 +1,16 @@
+[package]
+name = "geckcmp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "geckcmp"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+geckcmp-esp = { path = "../esp" }
+geckcmp-tables = { path = "../tables" }
+geckcmp-compiler = { path = "../compiler" }

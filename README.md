@@ -1,0 +1,32 @@
+# geckcmp
+
+A standalone compiler for Fallout: New Vegas scripts written in native GECK syntax, including the
+xNVSE extensions (`let`, arrays, `while` loops, user-defined functions, `call`). It writes the
+compiled script records straight into a plugin, so a build needs no GECK and no clicking.
+
+**Status:** early development. Nothing compiles yet.
+
+## How it is checked
+
+Every script the GECK has compiled carries its source text (SCTX) next to the GECK's own bytecode.
+geckcmp compiles that source and must reproduce the GECK's output byte for byte: the vanilla
+master files hold about 2,500 such scripts.
+
+## Game data stays on your machine
+
+geckcmp needs the game's script command tables (names, opcodes, parameter types). They are not
+included in this repository. `geckcmp extract` reads them from your own installed `Geck.exe` and
+from xNVSE's `DumpDocs` output, and stores them in `local/`, which is gitignored. Tests that use
+game files read your installed copies and are skipped by default.
+
+## Usage (planned)
+
+```
+geckcmp extract                     # build local/tables from your install
+geckcmp verify FalloutNV.esm        # compile every script, compare with the GECK's bytecode
+geckcmp compile --plugin My.esp     # compile and write the results into the plugin
+```
+
+## License
+
+MIT. See [LICENSE](LICENSE).

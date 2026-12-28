@@ -1,0 +1,1 @@
+//! GECK-syntax script compiler.
