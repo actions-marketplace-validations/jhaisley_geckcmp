@@ -19,6 +19,7 @@ const OP_MSG: u16 = 0x1203;
 const OP_LOOKUP: u16 = 0x1204;
 const OP_SET_DOUBLE: u16 = 0x1205;
 const OP_NUM: u16 = 0x1206;
+const OP_OUT: u16 = 0x1207;
 // xNVSE opcodes, as in its command table
 const OP_WHILE: u16 = 0x153B;
 const OP_LOOP: u16 = 0x153C;
@@ -79,6 +80,8 @@ impl Mock {
                 vec![param(0x00), param(0x2C)],
                 ParseKind::Nvse,
             ),
+            // an output variable (type 0x2D), like xNVSE's WorldToScreen
+            command("TestOut", OP_OUT, vec![param(0x2D)], ParseKind::Nvse),
             // two integers
             command(
                 "TestNum",
@@ -681,4 +684,13 @@ fn editor_id_defined_twice_follows_the_reference_list() {
     };
     let kept = build("TestGive TestDup 1", &prior);
     assert_eq!(kept.refs, [RefEntry::Form(MSG)]);
+}
+
+#[test]
+fn output_variable_parameter_is_the_variable() {
+    // type 0x2D (WorldToScreen's outputs): the variable itself, `f` and its index
+    let c = code("float fx\r\nTestOut fx");
+    let mut want = OP_OUT.to_le_bytes().to_vec();
+    want.extend_from_slice(&[5, 0, 1, 0, b'f', 1, 0]);
+    assert!(has(&c, &want), "{c:02x?}");
 }

@@ -878,6 +878,12 @@ impl Compiler<'_> {
                 })?;
                 push_u16(&mut p, v);
             }
+            // an output variable (xNVSE's WorldToScreen): the variable itself
+            0x2D if self.var(&text).is_some() => {
+                let v = self.var(&text).unwrap();
+                p.push(v.code());
+                push_u16(&mut p, len16(v.index as usize)?);
+            }
             // integer, short, float, and xNVSE double (0x2C, written like a float)
             0x01 | 0x17 | 0x02 | 0x2C => {
                 if let Some(v) = self.var(&text) {
