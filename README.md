@@ -40,6 +40,11 @@ depend on variable indices) and only numbers new ones. Scripts that read other s
 variables (`Quest.var`) are compiled in passes until nothing changes, so declaration order does
 not matter. A script whose output is unchanged is left byte-for-byte alone.
 
+## AI policy
+
+See [AI_POLICY.md](AI_POLICY.md) for how this project approaches AI tools, and what that means for
+contributions.
+
 ## License
 
 MIT. See [LICENSE](LICENSE).
