@@ -33,6 +33,62 @@ geckcmp compile My.esp --scripts src/   # compile every script (from src/<Editor
 geckcmp compile My.esp --dry-run        # report what would change, write nothing
 ```
 
+## GitHub Action
+
+geckcmp can run in a mod's own CI. Because it needs your game's masters and the tables
+`geckcmp extract` makes, and neither may be put in a public repository, it runs on a
+[self-hosted runner](https://docs.github.com/actions/hosting-your-own-runners) on a Windows
+machine with the game installed. Keep the tables in a folder of their own, outside the
+checkout: `actions/checkout` cleans ignored files, `local/` included.
+
+Check that every script in the plugin still compiles to the bytecode it holds:
+
+```yaml
+name: Scripts
+on: [push, pull_request]
+jobs:
+  verify:
+    runs-on: [self-hosted, windows]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: jhaisley/geckcmp@main
+        with:
+          plugin: MyMod.esp
+          tables: C:\geckcmp\tables\all.json
+```
+
+Compile `.gek` sources into the plugin and keep the result:
+
+```yaml
+      - uses: jhaisley/geckcmp@main
+        with:
+          command: compile
+          plugin: build/MyMod.esp
+          scripts: src/scripts
+          tables: C:\geckcmp\tables\all.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MyMod
+          path: build/MyMod.esp
+```
+
+Inputs:
+
+| Input | Default | |
+|---|---|---|
+| `command` | `verify` | `verify` or `compile` |
+| `plugin` | (required) | the plugin to check or compile into |
+| `data` | the Steam Data folder | folders to find masters in, one per line |
+| `tables` | `local/tables/all.json`, else `vanilla.json` | the command tables |
+| `scripts` | | `compile`: a folder of `<EditorID>.gek` sources |
+| `args` | | more arguments, one per line (`--dry-run`, `--load`, `--no-packs`...) |
+| `fail-on-mismatch` | `true` | `verify`: fail unless every script matches |
+| `version` | `latest` | which geckcmp release to use |
+
+`verify` sets the outputs `matched` and `total` and writes its result to the job summary. The
+action needs PowerShell 7 (`pwsh`) on the runner. On a runner other than Windows it builds
+geckcmp with `cargo`.
+
 ## How `compile` numbers things
 
 Like the GECK, geckcmp keeps a script's existing variable indices and reference list (save games

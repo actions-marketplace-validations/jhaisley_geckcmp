@@ -1,0 +1,116 @@
+name: geckcmp
+description: Compile or verify Fallout New Vegas GECK scripts in a plugin, without the GECK
+author: jhaisley
+branding:
+  icon: cpu
+  color: orange
+
+inputs:
+  command:
+    description: "`verify` (compare every script with its stored bytecode) or `compile` (write compiled scripts into the plugin)"
+    default: verify
+  plugin:
+    description: Path to the plugin (.esp or .esm)
+    required: true
+  data:
+    description: Folders to look for masters in, one per line (your game's Data folder). The plugin's own folder is always searched
+    default: C:\Program Files (x86)\Steam\steamapps\common\Fallout New Vegas\Data
+  tables:
+    description: Command tables from `geckcmp extract` (all.json, or vanilla.json). Default local/tables/all.json, else vanilla.json, under the working directory
+    default: ""
+  scripts:
+    description: "compile only: a folder of `<EditorID>.gek` sources"
+    default: ""
+  args:
+    description: Extra arguments for geckcmp, one per line (for example `--dry-run` or `--load` and a path)
+    default: ""
+  fail-on-mismatch:
+    description: "verify only: fail the step unless every script matches"
+    default: "true"
+  version:
+    description: geckcmp release to use (a tag like v0.2.0, or `latest`)
+    default: latest
+  token:
+    description: Token for downloading the release
+    default: ${{ github.token }}
+
+outputs:
+  matched:
+    description: "verify: scripts whose compiled bytecode matches"
+    value: ${{ steps.run.outputs.matched }}
+  total:
+    description: "verify: scripts checked"
+    value: ${{ steps.run.outputs.total }}
+
+runs:
+  using: composite
+  steps:
+    - name: Install geckcmp
+      shell: pwsh
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+        GECKCMP_REPO: ${{ github.action_repository || 'jhaisley/geckcmp' }}
+        GECKCMP_VERSION: ${{ inputs.version }}
+      run: |
+        $ErrorActionPreference = "Stop"
+        $tag = $env:GECKCMP_VERSION
+        if ($tag -eq "latest") {
+          $tag = gh release view -R $env:GECKCMP_REPO --json tagName -q .tagName
+        }
+        $dir = Join-Path $env:RUNNER_TEMP "geckcmp-$tag"
+        if ($IsWindows) {
+          if (-not (Test-Path "$dir\bin\geckcmp.exe")) {
+            gh release download $tag -R $env:GECKCMP_REPO -p "*windows*.zip" -D $dir --clobber
+            Expand-Archive (Get-ChildItem $dir -Filter *.zip | Select-Object -First 1).FullName $dir -Force
+            New-Item -ItemType Directory -Force "$dir\bin" | Out-Null
+            Move-Item (Get-ChildItem $dir -Recurse -Filter geckcmp.exe | Select-Object -First 1).FullName "$dir\bin\geckcmp.exe" -Force
+          }
+        } else {
+          # no prebuilt binary for this platform: build the release from source
+          cargo install --locked --git "https://github.com/$env:GECKCMP_REPO" --tag $tag --root $dir geckcmp
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        }
+        Join-Path $dir bin | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+        "geckcmp $tag"
+
+    - name: Run geckcmp
+      id: run
+      shell: pwsh
+      env:
+        GECKCMP_COMMAND: ${{ inputs.command }}
+        GECKCMP_PLUGIN: ${{ inputs.plugin }}
+        GECKCMP_DATA: ${{ inputs.data }}
+        GECKCMP_TABLES: ${{ inputs.tables }}
+        GECKCMP_SCRIPTS: ${{ inputs.scripts }}
+        GECKCMP_ARGS: ${{ inputs.args }}
+        GECKCMP_STRICT: ${{ inputs.fail-on-mismatch }}
+      run: |
+        $ErrorActionPreference = "Stop"
+        $lines = { param($s) $s -split "`r?`n" | ForEach-Object Trim | Where-Object { $_ } }
+        $command = $env:GECKCMP_COMMAND.Trim().ToLower()
+        if ($command -notin "verify", "compile") { throw "command must be verify or compile, not '$command'" }
+        $a = @($command, $env:GECKCMP_PLUGIN)
+        foreach ($d in (& $lines $env:GECKCMP_DATA)) { $a += "--data", $d }
+        if ($env:GECKCMP_TABLES) { $a += "--tables", $env:GECKCMP_TABLES }
+        if ($env:GECKCMP_SCRIPTS) {
+          if ($command -ne "compile") { throw "scripts is for compile only" }
+          $a += "--scripts", $env:GECKCMP_SCRIPTS
+        }
+        $a += & $lines $env:GECKCMP_ARGS
+        "geckcmp $($a -join ' ')"
+        $out = & geckcmp @a 2>&1 | ForEach-Object { "$_" }
+        $code = $LASTEXITCODE
+        $out
+        if ($code -ne 0) { exit $code }
+        if ($command -eq "verify") {
+          $last = $out | Where-Object { $_ -match '^(\d+)/(\d+) scripts identical' } | Select-Object -Last 1
+          if (-not $last) { throw "no verify summary in geckcmp's output" }
+          $null = $last -match '^(\d+)/(\d+)'
+          "matched=$($matches[1])" | Out-File -Append -Encoding utf8 $env:GITHUB_OUTPUT
+          "total=$($matches[2])" | Out-File -Append -Encoding utf8 $env:GITHUB_OUTPUT
+          "### geckcmp verify`n`n$last" | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
+          if ($env:GECKCMP_STRICT -eq "true" -and $matches[1] -ne $matches[2]) {
+            "::error::geckcmp: $last"
+            exit 1
+          }
+        }
