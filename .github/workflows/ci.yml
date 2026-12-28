@@ -11,6 +11,11 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test
+      # compile the action test's source with this commit's code: the output must match
+      - run: |
+          T=.github/action-test
+          cargo run --release --quiet -- compile $T/ActionTest.esp --scripts $T/scripts --tables $T/tables.json --out "$RUNNER_TEMP/Compiled.esp"
+          cmp "$RUNNER_TEMP/Compiled.esp" $T/Expected.esp
 
   # the GitHub Action on both platforms, against a synthetic plugin and tables (no game data)
   action:
@@ -33,3 +38,21 @@ jobs:
           plugin: .github/action-test/ActionTest.esp
           tables: .github/action-test/tables.json
           args: --dry-run
+      # a real compile: the .gek source into a copy of the plugin, which must match the
+      # expected output byte for byte and then verify
+      - uses: ./
+        with:
+          command: compile
+          plugin: .github/action-test/ActionTest.esp
+          scripts: .github/action-test/scripts
+          tables: .github/action-test/tables.json
+          args: |
+            --out
+            ${{ runner.temp }}/Compiled.esp
+      - shell: bash
+        run: cmp "$RUNNER_TEMP/Compiled.esp" .github/action-test/Expected.esp
+      - uses: ./
+        with:
+          plugin: ${{ runner.temp }}/Compiled.esp
+          data: .github/action-test
+          tables: .github/action-test/tables.json

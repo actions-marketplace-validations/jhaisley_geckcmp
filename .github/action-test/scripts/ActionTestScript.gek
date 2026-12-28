@@ -1,0 +1,12 @@
+scn ActionTestScript
+
+short iCount
+float fTotal
+
+begin GameMode
+	set iCount to iCount + 2
+	if iCount > 10
+		set fTotal to fTotal + iCount * 0.5
+		set iCount to 0
+	endif
+end
