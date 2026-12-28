@@ -5,7 +5,7 @@ bytecode, variables, references and header the plugin holds (see
 [known-differences.md](known-differences.md) for how matching works). Mods compiled by the GECK
 with xNVSE are a real-world test of the xNVSE syntax beyond the vanilla masters.
 
-**Mods tested:** 35 plugins with scripts, on 2026-12-28 with geckcmp af9a2db. 5,656 of 5,713
+**Mods tested:** 35 plugins with scripts, on 2026-12-28 with geckcmp 47da283. 5,658 of 5,713
 scripts identical (99.0%).
 
 | Mod (folder) | Plugin | Identical | Main reasons for the rest |
@@ -33,7 +33,7 @@ scripts identical (99.0%).
 | Goodies | ExtraGoodies.esp | 53 / 53 |  |
 | Goodies | Goodies.esp | 88 / 109 | bytecode differs (17); reads a variable its target no longer has (1); missing ) (1); `2` in expression (1) |
 | JIP Companions Command and Control | JIP Companions Command & Control.esp | 18 / 20 | unknown command (1); bytecode differs (1) |
-| Just Assorted Mods | JustAssortedMods.esp | 44 / 52 | bytecode differs (4); `Let` not supported (1); `$` after let (1); `.` after let (1) |
+| Just Assorted Mods | JustAssortedMods.esp | 46 / 52 | bytecode differs (2); `Let` not supported (1); `$` after let (1); `.` after let (1) |
 | ML Utilities Checker | ML Utilities Checker.esm | 1 / 1 |  |
 | Return to Sierra Madre | return_deadmoney.esp | 1 / 1 |  |
 | Speculatores Augusti | SpeculatoresAugusti.esp | 35 / 35 |  |
@@ -103,6 +103,7 @@ from the Steam masters in known-differences.md.
 - `foreach (array_var a <- b)`: parentheses around the whole loop expression.
 - An EditorID that several files define (three DLCs each have a
   `FadeToBlackAndBackQuickHalfsISFX`) resolves to the form the record already references.
+- Output-variable parameters (type 0x2D, xNVSE's `WorldToScreen`): the variable itself.
 - Typed parameters in a function header (`Begin Function {ref rActor, int iCount}`) declare
   the ones not declared yet.
 - FormIDs written in hex: bare with 6 to 8 digits (`... 0010AF14`), or quoted with any number
