@@ -5,8 +5,8 @@ bytecode, variables, references and header the plugin holds (see
 [known-differences.md](known-differences.md) for how matching works). Mods compiled by the GECK
 with xNVSE are a real-world test of the xNVSE syntax beyond the vanilla masters.
 
-**Mods tested:** 35 plugins with scripts, on 2026-12-28 with geckcmp 9748513. 5,626 of 5,713
-scripts identical (98.5%).
+**Mods tested:** 35 plugins with scripts, on 2026-12-28 with geckcmp 579b4e3. 5,635 of 5,713
+scripts identical (98.6%).
 
 | Mod (folder) | Plugin | Identical | Main reasons for the rest |
 |---|---|---|---|
@@ -21,8 +21,8 @@ scripts identical (98.5%).
 | ChristineSniperStart | ChristineSniperStart.esp | 1 / 1 |  |
 | Climate Control - 3D Rain | CC - 3D Rain.esp | 1 / 1 |  |
 | Climate Control - Rain | CC - Rain.esp | 2 / 2 |  |
-| DYNAVISION 3 | DYNAVISION 3.esm | 21 / 23 | `.` in expression (1); unknown object (1) |
-| Enhanced Movement | Enhanced Movement.esp | 32 / 39 | `.` in expression (4); `$` after let (1); `$` in arguments (1); bytecode differs (1) |
+| DYNAVISION 3 | DYNAVISION 3.esm | 22 / 23 | unknown object (1) |
+| Enhanced Movement | Enhanced Movement.esp | 36 / 39 | `$` after let (1); `$` in arguments (1); bytecode differs (1) |
 | Essential DLC Enhancements Merged | DLC Enhancements.esp | 17 / 19 | unknown object (1); bytecode differs (1) |
 | Fixed ESMs | DeadMoney.esm | 346 / 347 | unknown object (1) |
 | Fixed ESMs | FalloutNV.esm | 2580 / 2581 | reads a variable its target no longer has (1) |
@@ -32,15 +32,15 @@ scripts identical (98.5%).
 | Fixed ESMs | OldWorldBlues.esm | 274 / 278 | unknown object (3); bytecode differs (1) |
 | Goodies | ExtraGoodies.esp | 53 / 53 |  |
 | Goodies | Goodies.esp | 88 / 109 | bytecode differs (17); reads a variable its target no longer has (1); missing ) (1); `2` in expression (1) |
-| JIP Companions Command and Control | JIP Companions Command & Control.esp | 14 / 20 | `.` in expression (2); `$` in expression (1); `:=` in expression (1); unknown command (1) |
-| Just Assorted Mods | JustAssortedMods.esp | 39 / 52 | unknown name (5); `$` in arguments (3); `Let` not supported (1); `(` in expression (1) |
+| JIP Companions Command and Control | JIP Companions Command & Control.esp | 17 / 20 | `$` in expression (1); unknown command (1); bytecode differs (1) |
+| Just Assorted Mods | JustAssortedMods.esp | 39 / 52 | unknown name (6); `$` in arguments (3); bytecode differs (2); `Let` not supported (1) |
 | ML Utilities Checker | ML Utilities Checker.esm | 1 / 1 |  |
 | Return to Sierra Madre | return_deadmoney.esp | 1 / 1 |  |
 | Speculatores Augusti | SpeculatoresAugusti.esp | 35 / 35 |  |
 | Sunshine on my Shoulders | Sunshine On My Shoulders.esm | 3 / 3 |  |
 | The Living Desert - Main File | TLD_Travelers.esm | 53 / 53 |  |
 | The Mod Configuration Menu | The Mod Configuration Menu.esp | 5 / 5 |  |
-| Unofficial Patch NVSE Plus | Unofficial Patch NVSE Plus.esp | 67 / 70 | `,` after let (1); `,` in expression (1); bytecode differs (1) |
+| Unofficial Patch NVSE Plus | Unofficial Patch NVSE Plus.esp | 68 / 70 | `$` in arguments (1); bytecode differs (1) |
 | Vanessa | VanessaFollowerNV.esm | 305 / 308 | `GetSecondsPassed` in expression (1); unknown command (1); unknown object (1) |
 | Vanilla UI Plus (New Vegas) | Vanilla UI Plus.esp | 3 / 7 | `$` in expression (1); `$` in arguments (1); unknown block type _Function (1); unknown name (1) |
 | YUP - Base Game and All DLC | YUP - Base Game + All DLC.esm | 920 / 924 | bytecode differs (3); header differs (1) |
@@ -90,6 +90,10 @@ from the Steam masters in known-differences.md.
   script's array variables there, older ones list none, so a record keeps what its header has.
 - `%q` in xNVSE format strings becomes a quote, as `%r` becomes a newline.
 - When two plugins register a command of the same name (`SetLinkedRef`), the later one wins.
+- More argument forms inside expressions: a quest variable (`IsKeyPressed EMLean.iLeanLeftKey`),
+  a negative number after a comma (`GetFirstRef 43, -1`), a parenthesized expression for any
+  command, a comma after the command (`ListGetNthForm, List, iPos`), and an assignment as
+  `eval`'s argument (`eval iTemp = iTemp * 2`).
 - Typed parameters in a function header (`Begin Function {ref rActor, int iCount}`) declare
   the ones not declared yet.
 - FormIDs written in hex: bare with 6 to 8 digits (`... 0010AF14`), or quoted with any number
