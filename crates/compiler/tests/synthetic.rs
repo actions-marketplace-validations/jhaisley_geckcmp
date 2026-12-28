@@ -625,3 +625,10 @@ fn hex_and_binary_literals_are_numbers() {
         code("short x\r\nlet x := 4185")
     );
 }
+
+#[test]
+fn variable_letter_follows_the_type_byte() {
+    // a string variable (type byte 1) is written `s`, a float (0) `f`
+    let c = code("string_var sv\r\nfloat f\r\nif TestNum sv f > 0\r\nTestPing\r\nendif");
+    assert!(has(&c, &[b's', 1, 0, b'f', 2, 0]), "{c:02x?}");
+}

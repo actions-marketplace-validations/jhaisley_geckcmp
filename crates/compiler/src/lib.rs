@@ -26,14 +26,6 @@ pub enum VarKind {
 }
 
 impl VarKind {
-    /// The vanilla expression/argument code for a variable of this kind.
-    pub fn code(self) -> u8 {
-        match self {
-            VarKind::Int => b's',
-            _ => b'f',
-        }
-    }
-
     /// The xNVSE variable type (in `V` tokens and function parameter lists).
     pub fn nvse_type(self) -> u8 {
         match self {
@@ -67,6 +59,19 @@ pub struct Var {
     /// (`short x`) stores 1 for an integer and 0 otherwise; xNVSE's newer declarations
     /// (`let array_var a := ...`, typed function parameters) store the xNVSE type.
     pub type_byte: u8,
+}
+
+impl Var {
+    /// The letter a variable is written with in vanilla expressions and arguments: `f` when
+    /// its stored type byte is 0 (a float, or a classically declared ref or array), `s`
+    /// otherwise (integers, string variables, newer declarations).
+    pub fn code(&self) -> u8 {
+        if self.type_byte == 0 {
+            b'f'
+        } else {
+            b's'
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -637,7 +642,7 @@ impl Compiler<'_> {
         match t {
             [Tok::Ident(v)] => {
                 if let Some(var) = self.var(v) {
-                    let mut p = vec![var.kind.code()];
+                    let mut p = vec![var.code()];
                     push_u16(&mut p, len16(var.index as usize)?);
                     return Ok(p);
                 }
@@ -689,7 +694,7 @@ impl Compiler<'_> {
         let r = self.reference(RefEntry::Form(form.form_id))?;
         let mut p = vec![b'r'];
         push_u16(&mut p, r);
-        p.push(v.kind.code());
+        p.push(v.code());
         push_u16(&mut p, len16(v.index as usize)?);
         Ok(p)
     }
@@ -805,7 +810,7 @@ impl Compiler<'_> {
                 }
                 [Tok::Ident(name)] => {
                     if let Some(var) = self.var(name) {
-                        p.push(var.kind.code());
+                        p.push(var.code());
                         push_u16(&mut p, len16(var.index as usize)?);
                     } else {
                         match self.form(name) {
@@ -864,7 +869,7 @@ impl Compiler<'_> {
             // integer, short, float, and xNVSE double (0x2C, written like a float)
             0x01 | 0x17 | 0x02 | 0x2C => {
                 if let Some(v) = self.var(&text) {
-                    p.push(v.kind.code());
+                    p.push(v.code());
                     push_u16(&mut p, len16(v.index as usize)?);
                 } else if let Ok(x) = text.parse::<f64>() {
                     if matches!(type_id, 0x02 | 0x2C) {
@@ -977,7 +982,7 @@ impl Compiler<'_> {
                     return Ok(());
                 }
                 if let Some(v) = self.var(name) {
-                    out.push(v.kind.code());
+                    out.push(v.code());
                     push_u16(out, len16(v.index as usize)?);
                     return Ok(());
                 }
