@@ -5,8 +5,8 @@ bytecode, variables, references and header the plugin holds (see
 [known-differences.md](known-differences.md) for how matching works). Mods compiled by the GECK
 with xNVSE are a real-world test of the xNVSE syntax beyond the vanilla masters.
 
-**Mods tested:** 35 plugins with scripts, on 2026-12-28 with geckcmp HEAD. 5,663 of 5,713
-scripts identical (99.1%).
+**Mods tested:** 35 plugins with scripts, on 2026-12-28 with geckcmp HEAD. 5,665 of 5,713
+scripts identical (99.2%).
 
 | Mod (folder) | Plugin | Identical | Main reasons for the rest |
 |---|---|---|---|
@@ -33,7 +33,7 @@ scripts identical (99.1%).
 | Goodies | ExtraGoodies.esp | 53 / 53 |  |
 | Goodies | Goodies.esp | 89 / 109 | bytecode differs (18); reads a variable its target no longer has (1); unknown object (1) |
 | JIP Companions Command and Control | JIP Companions Command & Control.esp | 19 / 20 | unknown command (1) |
-| Just Assorted Mods | JustAssortedMods.esp | 47 / 52 | `Let` not supported (1); `$` after let (1); `.` after let (1); unknown name (1) |
+| Just Assorted Mods | JustAssortedMods.esp | 49 / 52 | `.` after let (1); unknown name (1); bytecode differs (1) |
 | ML Utilities Checker | ML Utilities Checker.esm | 1 / 1 |  |
 | Return to Sierra Madre | return_deadmoney.esp | 1 / 1 |  |
 | Speculatores Augusti | SpeculatoresAugusti.esp | 35 / 35 |  |
