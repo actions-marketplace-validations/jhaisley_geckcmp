@@ -743,3 +743,17 @@ fn extra_number_in_an_expression_is_one_more_operand() {
     let c = code("short x\r\nif TestNum 1 2 3 == x\r\nendif");
     assert!(has(&c, b" 3 "), "{c:02x?}");
 }
+
+#[test]
+fn dollar_before_parentheses_is_an_argument_of_its_own() {
+    // `$` as a one-character string, then the parentheses as the next argument
+    let c = code("float f\r\nshort x\r\nlet f := TestSetDouble $(x)");
+    assert!(has(&c, &[2, 0, 1, 0, b'$', 0xFF, 0xFF]), "{c:02x?}");
+}
+
+#[test]
+fn let_inside_an_expression_is_a_call() {
+    let c = code("short x\r\neval x && (let x += 1)");
+    let let_op = 0x1539u16.to_le_bytes();
+    assert!(has(&c, &[b'X', 0, 0, let_op[0], let_op[1]]), "{c:02x?}");
+}

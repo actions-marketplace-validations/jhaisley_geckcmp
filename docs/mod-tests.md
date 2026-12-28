@@ -121,6 +121,10 @@ from the Steam masters in known-differences.md.
   comma and drops the rest, so the function only checks `a > 0`.
 - A number after a command's last argument in a vanilla expression
   (`if GetWeaponItemMod 2 W 2 == M`): the GECK writes it as one more operand.
+- `$(expr)` as a command's argument (`GetNifBlockTranslation $(JBT.sBodyPart) 1`): the GECK
+  takes the `$` as a one-character argument and the parentheses as the next one.
+- `let` inside an expression (`eval x > 1 && (let s += "+")`), a call to `let` with the same
+  arguments as the statement.
 
 ## Running it
 

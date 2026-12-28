@@ -507,6 +507,14 @@ impl Compiler<'_> {
         match &cmd.parse {
             ParseKind::Expression => self.expression_args(cmd, t, pos),
             ParseKind::Special(s) if s.eq_ignore_ascii_case("call") => self.call_args(t, pos),
+            // `eval x && (let s += "+")`: a let inside an expression is a call to it, with the
+            // same arguments as the statement (version 1, the sized expression)
+            ParseKind::Special(s) if s.eq_ignore_ascii_case("let") => {
+                let expr = self.nv_expr(t, pos, 0)?;
+                let mut a = vec![1];
+                a.extend(sized(expr)?);
+                Ok(a)
+            }
             _ => {
                 // standard arguments: one token each (or obj.var), up to the parameter count
                 let mut flat: Vec<Tok> = Vec::new();
@@ -538,6 +546,12 @@ impl Compiler<'_> {
                         {
                             flat.extend_from_slice(&t[*pos..*pos + 2]);
                             *pos += 2;
+                        }
+                        // `$(expr)`: the GECK takes the `$` as a one-character argument of its
+                        // own, and the parentheses as the next one
+                        Some(Tok::Op(o)) if o == "$" => {
+                            flat.push(Tok::Str("$".into()));
+                            *pos += 1;
                         }
                         _ => break,
                     }
