@@ -185,9 +185,19 @@ fn load_tables(path: Option<PathBuf>) -> Result<geckcmp_tables::Tables> {
         }
     });
     let mut tables = geckcmp_tables::Tables::load(&path)?;
-    let vanilla = PathBuf::from("local/tables/vanilla.json");
-    if tables.enums.is_empty() && vanilla.is_file() && path != vanilla {
-        tables.enums = geckcmp_tables::Tables::load(vanilla)?.enums;
+    // tables from an older `extract --live` lack the enums; take them from the vanilla tables
+    // beside it (resolved next to the given file, not the working directory)
+    if tables.enums.is_empty() {
+        let vanilla = path.with_file_name("vanilla.json");
+        if vanilla.is_file() && vanilla != path {
+            tables.enums = geckcmp_tables::Tables::load(&vanilla)?.enums;
+        }
+    }
+    if tables.enums.is_empty() {
+        anyhow::bail!(
+            "{} has no enum tables (actor values etc.); rerun `geckcmp extract`",
+            path.display()
+        );
     }
     Ok(tables)
 }
