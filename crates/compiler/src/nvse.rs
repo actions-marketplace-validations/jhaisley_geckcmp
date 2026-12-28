@@ -144,6 +144,19 @@ impl Compiler<'_> {
         Ok(())
     }
 
+    /// `continue` / `break` inside a while or foreach loop: the bare command (the GECK writes no
+    /// payload; the loop finds its own end when it runs).
+    pub(crate) fn loop_jump(&mut self, head: &str, args: &[Tok]) -> R<()> {
+        if self.loops.is_empty() {
+            return Err(format!("{head} outside a loop"));
+        }
+        if !args.is_empty() {
+            return Err(format!("{head} with a level is not supported yet"));
+        }
+        let cmd = self.nvse_command(head)?;
+        self.emit(opcode(&cmd)?, &[])
+    }
+
     fn nvse_command(&self, name: &str) -> R<Command> {
         self.env
             .command(name)

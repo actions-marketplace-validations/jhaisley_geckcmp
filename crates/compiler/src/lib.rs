@@ -367,6 +367,7 @@ impl Compiler<'_> {
             "let" => self.let_statement(&t[1..]),
             "while" | "foreach" => self.loop_start(&head, &t[1..]),
             "loop" => self.loop_end(),
+            "continue" | "break" => self.loop_jump(&head, &t[1..]),
             "begin" => self.begin(&t[1..]),
             "end" => {
                 self.emit(0x11, &[])?;

@@ -8,11 +8,18 @@ use std::collections::HashMap;
 const PLAYER: u32 = 0x14;
 const ITEM: u32 = 0x0100_0800;
 const MSG: u32 = 0x0100_0801;
+const FUNC: u32 = 0x0100_0802;
 
 const OP_GIVE: u16 = 0x1200;
 const OP_PING: u16 = 0x1201;
 const OP_STAT: u16 = 0x1202;
 const OP_MSG: u16 = 0x1203;
+// xNVSE opcodes, as in its command table
+const OP_WHILE: u16 = 0x153B;
+const OP_LOOP: u16 = 0x153C;
+const OP_CONTINUE: u16 = 0x153E;
+const OP_BREAK: u16 = 0x153F;
+const OP_CALL: u16 = 0x1545;
 
 /// A misc-stat parameter (type 0x29), named by a quoted string.
 const MISC_STAT: u32 = 0x29;
@@ -70,6 +77,16 @@ impl Mock {
                 ParseKind::Special("ShowMessage".into()),
             ),
         ];
+        let special = |name: &str, op: u16, kind: &str| {
+            command(name, op, vec![], ParseKind::Special(kind.into()))
+        };
+        let commands = commands.into_iter().chain([
+            special("while", OP_WHILE, "while"),
+            special("loop", OP_LOOP, "loop"),
+            special("continue", OP_CONTINUE, "continue"),
+            special("break", OP_BREAK, "continue"),
+            special("Call", OP_CALL, "Call"),
+        ]);
         let blocks = [command("GameMode", 0, vec![], ParseKind::Vanilla)];
         Mock {
             commands: commands
@@ -80,7 +97,7 @@ impl Mock {
                 .into_iter()
                 .map(|c| (c.name.to_lowercase(), c))
                 .collect(),
-            forms: [("testitem", ITEM), ("testmsg", MSG)]
+            forms: [("testitem", ITEM), ("testmsg", MSG), ("testfn", FUNC)]
                 .into_iter()
                 .map(|(n, f)| (n.to_string(), f))
                 .collect(),
@@ -236,4 +253,17 @@ fn duplicate_reference_choice_follows_existing_code() {
         has(&edited, &[prefix(3), prefix(1), prefix(3)].concat()),
         "{edited:02x?}"
     );
+}
+
+#[test]
+fn continue_and_break_are_bare_commands() {
+    let c = code("short i\r\nwhile i < 3\r\nset i to i + 1\r\ncontinue\r\nbreak\r\nloop");
+    for op in [OP_CONTINUE, OP_BREAK] {
+        let mut stmt = op.to_le_bytes().to_vec();
+        stmt.extend_from_slice(&[0, 0]);
+        assert!(has(&c, &stmt), "{c:02x?}");
+    }
+    // only inside a loop
+    let bad = "scn T\r\nbegin GameMode\r\ncontinue\r\nend\r\n";
+    assert!(compile(bad, &Mock::new(), &Prior::default()).is_err());
 }
