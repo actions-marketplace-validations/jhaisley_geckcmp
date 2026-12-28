@@ -1,0 +1,25 @@
+{
+  "source": "synthetic tables for the action test (no game data)",
+  "default_parse_va": 0,
+  "console": [],
+  "script": [],
+  "blocks": [
+    {
+      "name": "GameMode",
+      "short_name": "",
+      "opcode": 0,
+      "needs_parent": 0,
+      "params": [],
+      "parse_va": 0,
+      "has_eval": false,
+      "flags": 0,
+      "parse": "vanilla"
+    }
+  ],
+  "blocks_va": 0,
+  "enums": {
+    "5": [
+      "Synthetic"
+    ]
+  }
+}

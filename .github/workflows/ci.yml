@@ -11,3 +11,25 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test
+
+  # the GitHub Action on both platforms, against a synthetic plugin and tables (no game data)
+  action:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: verify
+        uses: ./
+        with:
+          plugin: .github/action-test/ActionTest.esp
+          tables: .github/action-test/tables.json
+      - shell: bash
+        run: test "${{ steps.verify.outputs.matched }}/${{ steps.verify.outputs.total }}" = "1/1"
+      - uses: ./
+        with:
+          command: compile
+          plugin: .github/action-test/ActionTest.esp
+          tables: .github/action-test/tables.json
+          args: --dry-run

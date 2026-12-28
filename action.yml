@@ -13,8 +13,8 @@ inputs:
     description: Path to the plugin (.esp or .esm)
     required: true
   data:
-    description: Folders to look for masters in, one per line (your game's Data folder). The plugin's own folder is always searched
-    default: C:\Program Files (x86)\Steam\steamapps\common\Fallout New Vegas\Data
+    description: Folders to look for masters in, one per line (your game's Data folder). The plugin's own folder is always searched. Default on Windows the Steam Data folder, elsewhere none
+    default: ""
   tables:
     description: Command tables from `geckcmp extract` (all.json, or vanilla.json). Default local/tables/all.json, else vanilla.json, under the working directory
     default: ""
@@ -58,13 +58,29 @@ runs:
           $tag = gh release view -R $env:GECKCMP_REPO --json tagName -q .tagName
         }
         $dir = Join-Path $env:RUNNER_TEMP "geckcmp-$tag"
-        if ($IsWindows) {
-          if (-not (Test-Path "$dir\bin\geckcmp.exe")) {
-            gh release download $tag -R $env:GECKCMP_REPO -p "*windows*.zip" -D $dir --clobber
-            Expand-Archive (Get-ChildItem $dir -Filter *.zip | Select-Object -First 1).FullName $dir -Force
-            New-Item -ItemType Directory -Force "$dir\bin" | Out-Null
-            Move-Item (Get-ChildItem $dir -Recurse -Filter geckcmp.exe | Select-Object -First 1).FullName "$dir\bin\geckcmp.exe" -Force
-          }
+        $exe = if ($IsWindows) { "geckcmp.exe" } else { "geckcmp" }
+        $bin = Join-Path $dir bin
+        # the release's binary for this platform, if it has one
+        $asset = $null
+        $arch = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture
+        if ($arch -eq "X64") {
+          if ($IsWindows) { $asset = "*x86_64-pc-windows-msvc.zip" }
+          elseif ($IsLinux) { $asset = "*x86_64-unknown-linux-musl.tar.gz" }
+        }
+        if ($asset) {
+          $have = gh release view $tag -R $env:GECKCMP_REPO --json assets -q ".assets[].name"
+          if (-not ($have | Where-Object { $_ -like $asset })) { $asset = $null }
+        }
+        if (Test-Path (Join-Path $bin $exe)) {
+          # already installed on this runner
+        } elseif ($asset) {
+          gh release download $tag -R $env:GECKCMP_REPO -p $asset -D $dir --clobber
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $archive = (Get-ChildItem $dir -File | Where-Object Name -like $asset | Select-Object -First 1).FullName
+          if ($archive.EndsWith(".zip")) { Expand-Archive $archive $dir -Force } else { tar xzf $archive -C $dir }
+          New-Item -ItemType Directory -Force $bin | Out-Null
+          Move-Item (Get-ChildItem $dir -Recurse -File -Filter $exe | Where-Object { $_.DirectoryName -ne $bin } | Select-Object -First 1).FullName (Join-Path $bin $exe) -Force
+          if (-not $IsWindows) { chmod +x (Join-Path $bin $exe) }
         } else {
           # no prebuilt binary for this platform: build the release from source
           cargo install --locked --git "https://github.com/$env:GECKCMP_REPO" --tag $tag --root $dir geckcmp
@@ -90,7 +106,13 @@ runs:
         $command = $env:GECKCMP_COMMAND.Trim().ToLower()
         if ($command -notin "verify", "compile") { throw "command must be verify or compile, not '$command'" }
         $a = @($command, $env:GECKCMP_PLUGIN)
-        foreach ($d in (& $lines $env:GECKCMP_DATA)) { $a += "--data", $d }
+        $data = @(& $lines $env:GECKCMP_DATA)
+        if (-not $data -and $IsWindows) {
+          $data = @("C:\Program Files (x86)\Steam\steamapps\common\Fallout New Vegas\Data")
+        }
+        # with no folders given, masters are looked for next to the plugin only
+        if (-not $data) { $data = @(Split-Path -Parent (Resolve-Path $env:GECKCMP_PLUGIN)) }
+        foreach ($d in $data) { $a += "--data", $d }
         if ($env:GECKCMP_TABLES) { $a += "--tables", $env:GECKCMP_TABLES }
         if ($env:GECKCMP_SCRIPTS) {
           if ($command -ne "compile") { throw "scripts is for compile only" }

@@ -35,11 +35,14 @@ geckcmp compile My.esp --dry-run        # report what would change, write nothin
 
 ## GitHub Action
 
-geckcmp can run in a mod's own CI. Because it needs your game's masters and the tables
-`geckcmp extract` makes, and neither may be put in a public repository, it runs on a
-[self-hosted runner](https://docs.github.com/actions/hosting-your-own-runners) on a Windows
-machine with the game installed. Keep the tables in a folder of their own, outside the
-checkout: `actions/checkout` cleans ignored files, `local/` included.
+geckcmp can run in a mod's own CI, on Linux or Windows. It needs your game's masters
+(`FalloutNV.esm` and the DLC masters) and the tables `geckcmp extract` makes, and neither may be
+put in a public repository, so they have to be on the runner already: a
+[self-hosted runner](https://docs.github.com/actions/hosting-your-own-runners), such as a small
+Linux VM you copied them to once. Master names are matched whatever their case, so a copy made
+on Windows works as it is. `extract` reads your `Geck.exe`, so make the tables on Windows once
+and copy them over. Keep them in a folder of their own, outside the checkout:
+`actions/checkout` cleans ignored files, `local/` included.
 
 Check that every script in the plugin still compiles to the bytecode it holds:
 
@@ -48,13 +51,14 @@ name: Scripts
 on: [push, pull_request]
 jobs:
   verify:
-    runs-on: [self-hosted, windows]
+    runs-on: [self-hosted, linux]
     steps:
       - uses: actions/checkout@v4
       - uses: jhaisley/geckcmp@main
         with:
           plugin: MyMod.esp
-          tables: C:\geckcmp\tables\all.json
+          data: /srv/fnv/Data
+          tables: /srv/fnv/tables/all.json
 ```
 
 Compile `.gek` sources into the plugin and keep the result:
@@ -65,7 +69,8 @@ Compile `.gek` sources into the plugin and keep the result:
           command: compile
           plugin: build/MyMod.esp
           scripts: src/scripts
-          tables: C:\geckcmp\tables\all.json
+          data: /srv/fnv/Data
+          tables: /srv/fnv/tables/all.json
       - uses: actions/upload-artifact@v4
         with:
           name: MyMod
@@ -78,7 +83,7 @@ Inputs:
 |---|---|---|
 | `command` | `verify` | `verify` or `compile` |
 | `plugin` | (required) | the plugin to check or compile into |
-| `data` | the Steam Data folder | folders to find masters in, one per line |
+| `data` | Windows: the Steam Data folder | folders to find masters in, one per line (the plugin's own folder is always searched) |
 | `tables` | `local/tables/all.json`, else `vanilla.json` | the command tables |
 | `scripts` | | `compile`: a folder of `<EditorID>.gek` sources |
 | `args` | | more arguments, one per line (`--dry-run`, `--load`, `--no-packs`...) |
@@ -86,7 +91,8 @@ Inputs:
 | `version` | `latest` | which geckcmp release to use |
 
 `verify` sets the outputs `matched` and `total` and writes its result to the job summary. The
-action needs PowerShell 7 (`pwsh`) on the runner. On a runner other than Windows it builds
+action needs PowerShell 7 (`pwsh`) on the runner; GitHub's hosted runners have it. It uses the
+release's binary for x86-64 Linux (static, so any distribution) or Windows, and elsewhere builds
 geckcmp with `cargo`.
 
 ## How `compile` numbers things
