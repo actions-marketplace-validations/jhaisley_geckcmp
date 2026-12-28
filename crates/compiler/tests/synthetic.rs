@@ -498,3 +498,20 @@ fn parenthesized_string_argument_is_an_expression() {
         .expect("statement");
     assert_eq!(&c[at + 4..at + 8], &[2, 0, 0xFF, 0xFF], "{c:02x?}");
 }
+
+#[test]
+fn ref_declaration_with_assignment_is_one_statement() {
+    // `ref r = x` inside an `if` is one `let` statement: the `if` jumps over one statement,
+    // as it would over a plain `let` (a bare `ref r` line counts as one of its own)
+    let decl =
+        whole("scn T\r\nshort x\r\nbegin GameMode\r\nif x\r\nref r = TestItem\r\nendif\r\nend\r\n");
+    let plain = whole(
+        "scn T\r\nshort x\r\nref r\r\nbegin GameMode\r\nif x\r\nlet r := TestItem\r\nendif\r\nend\r\n",
+    );
+    assert_eq!(decl.code, plain.code);
+    // a newer declaration: xNVSE's type byte for a ref
+    assert_eq!(
+        decl.vars.iter().find(|v| v.name == "r").unwrap().type_byte,
+        4
+    );
+}

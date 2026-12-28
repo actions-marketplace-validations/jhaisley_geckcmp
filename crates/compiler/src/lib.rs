@@ -419,18 +419,16 @@ impl Compiler<'_> {
         let head = t[0].text().to_ascii_lowercase();
         match head.as_str() {
             "scn" | "scriptname" => self.emit(0x1D, &[]),
-            w if VarKind::from_keyword(w).is_some() => {
-                self.declare(name_of(t)?, VarKind::from_keyword(w).unwrap())?;
-                // `int x = 5`: a declaration with an assignment, compiled as a `let`
-                match t.get(2) {
-                    Some(op) if ["=", ":="].contains(&op.text()) => {
-                        let mut rest = t[1..].to_vec();
-                        rest[1] = Tok::Op(":=".into());
-                        self.let_statement(&rest)
-                    }
-                    _ => Ok(()),
+            w if VarKind::from_keyword(w).is_some() => match t.get(2) {
+                // `ref r = this`: a newer declaration with an assignment, one `let` statement
+                // (no extra statement for a ref, and xNVSE's type byte)
+                Some(op) if ["=", ":="].contains(&op.text()) => {
+                    let mut rest = self.inline_declaration(t)?.to_vec();
+                    rest[1] = Tok::Op(":=".into());
+                    self.let_statement(&rest)
                 }
-            }
+                _ => self.declare(name_of(t)?, VarKind::from_keyword(w).unwrap()),
+            },
             "let" => {
                 let rest = self.inline_declaration(&t[1..])?;
                 self.let_statement(rest)
