@@ -29,7 +29,55 @@ fn u32le(b: &[u8], at: usize) -> u32 {
         .unwrap_or(0)
 }
 
+/// Split bytecode into statements (a `1C 00 idx` reference prefix stays with its command).
+fn statements(code: &[u8]) -> Vec<&[u8]> {
+    let mut out = Vec::new();
+    let mut p = 0;
+    while p + 4 <= code.len() {
+        let op = u16::from_le_bytes([code[p], code[p + 1]]);
+        let start = p;
+        if op == 0x1C && p + 8 <= code.len() {
+            p += 4;
+        }
+        let len = u16::from_le_bytes([code[p + 2], code[p + 3]]) as usize;
+        p = (p + 4 + len).min(code.len());
+        out.push(&code[start..p]);
+    }
+    out
+}
+
+fn hex(b: &[u8]) -> String {
+    b.iter()
+        .map(|x| format!("{x:02x}"))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// The first statement that differs (ignoring Begin block lengths, which only echo later
+/// differences), or the first differing byte.
 fn first_diff(a: &[u8], b: &[u8]) -> String {
+    let (sa, sb) = (statements(a), statements(b));
+    for (i, (x, y)) in sa.iter().zip(&sb).enumerate() {
+        let begin = x.len() >= 10 && x[0] == 0x10 && x[1] == 0;
+        let same = if begin && x.len() == y.len() {
+            x[..6] == y[..6] && x[10..] == y[10..]
+        } else {
+            x == y
+        };
+        if !same {
+            return format!(
+                "statement {i} of {}/{}: ours [{}] geck [{}]",
+                sa.len(),
+                sb.len(),
+                hex(x),
+                hex(y)
+            );
+        }
+    }
+    first_byte_diff(a, b)
+}
+
+fn first_byte_diff(a: &[u8], b: &[u8]) -> String {
     let i = a
         .iter()
         .zip(b)

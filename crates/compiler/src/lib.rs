@@ -172,6 +172,11 @@ impl Compiler<'_> {
     }
 
     fn declare(&mut self, name: &str, kind: VarKind) -> R<()> {
+        // a ref declaration writes no bytecode but counts as a statement for if/else jumps
+        // (short/long/float declarations do not)
+        if kind == VarKind::Ref {
+            self.stmts += 1;
+        }
         if let Some(v) = self.var(name).cloned() {
             // the GECK accepts a repeated declaration: it writes the variable again, same index
             self.out.vars.push(Var {
@@ -203,8 +208,19 @@ impl Compiler<'_> {
 
     /// 1-based index of a reference entry, adding it if new.
     fn reference(&mut self, entry: RefEntry) -> R<u16> {
+        self.reference_at(entry, false)
+    }
+
+    /// A list can hold the same entry twice (edit history): the GECK takes the first match,
+    /// except for a bare object in an expression (`Z`), where it takes the last.
+    fn reference_at(&mut self, entry: RefEntry, last: bool) -> R<u16> {
         self.used.insert(entry);
-        let i = match self.out.refs.iter().position(|e| *e == entry) {
+        let found = if last {
+            self.out.refs.iter().rposition(|e| *e == entry)
+        } else {
+            self.out.refs.iter().position(|e| *e == entry)
+        };
+        let i = match found {
             Some(i) => i,
             None => {
                 self.out.refs.push(entry);
@@ -552,9 +568,10 @@ impl Compiler<'_> {
     fn expr_bp(&mut self, t: &[Tok], pos: &mut usize, min: u8, out: &mut Vec<u8>) -> R<()> {
         self.operand(t, pos, out)?;
         while let Some(Tok::Op(op)) = t.get(*pos) {
+            // in the GECK, || binds tighter than &&
             let prec = match op.as_str() {
-                "||" => 1,
-                "&&" => 2,
+                "&&" => 1,
+                "||" => 2,
                 "==" | "!=" => 3,
                 "<" | ">" | "<=" | ">=" => 4,
                 "+" | "-" => 5,
@@ -586,18 +603,10 @@ impl Compiler<'_> {
                 Ok(())
             }
             Tok::Op(o) if o == "-" => {
-                // negative literal keeps its text; otherwise unary minus
-                if let Some(Tok::Num(n)) = t.get(*pos) {
-                    *pos += 1;
-                    out.push(b' ');
-                    out.push(b'-');
-                    out.extend(n.bytes());
-                    Ok(())
-                } else {
-                    self.operand(t, pos, out)?;
-                    out.extend_from_slice(b" ~");
-                    Ok(())
-                }
+                // unary minus, even on a literal: the operand, then a postfix ~
+                self.operand(t, pos, out)?;
+                out.extend_from_slice(b" ~");
+                Ok(())
             }
             Tok::Num(n) => {
                 out.push(b' ');
@@ -633,7 +642,8 @@ impl Compiler<'_> {
                     return self.call(&cmd, t, pos, out);
                 }
                 if let Some(f) = self.env.form(name) {
-                    let r = self.reference(RefEntry::Form(f.form_id))?;
+                    let r =
+                        self.reference_at(RefEntry::Form(f.form_id), f.kind != FormKind::Global)?;
                     out.push(if f.kind == FormKind::Global {
                         b'G'
                     } else {
