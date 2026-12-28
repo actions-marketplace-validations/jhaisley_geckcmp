@@ -9,6 +9,8 @@ const PLAYER: u32 = 0x14;
 const ITEM: u32 = 0x0100_0800;
 const MSG: u32 = 0x0100_0801;
 const FUNC: u32 = 0x0100_0802;
+/// A quest whose script has `int iKey` at index 3.
+const QUEST: u32 = 0x0100_0803;
 
 const OP_GIVE: u16 = 0x1200;
 const OP_PING: u16 = 0x1201;
@@ -16,6 +18,7 @@ const OP_STAT: u16 = 0x1202;
 const OP_MSG: u16 = 0x1203;
 const OP_LOOKUP: u16 = 0x1204;
 const OP_SET_DOUBLE: u16 = 0x1205;
+const OP_NUM: u16 = 0x1206;
 // xNVSE opcodes, as in its command table
 const OP_WHILE: u16 = 0x153B;
 const OP_LOOP: u16 = 0x153C;
@@ -76,6 +79,13 @@ impl Mock {
                 vec![param(0x00), param(0x2C)],
                 ParseKind::Nvse,
             ),
+            // two integers
+            command(
+                "TestNum",
+                OP_NUM,
+                vec![param(0x01), param(0x01)],
+                ParseKind::Vanilla,
+            ),
             // a string (type 0x00)
             command(
                 "TestLookup",
@@ -133,10 +143,15 @@ impl Mock {
                 .into_iter()
                 .map(|c| (c.name.to_lowercase(), c))
                 .collect(),
-            forms: [("testitem", ITEM), ("testmsg", MSG), ("testfn", FUNC)]
-                .into_iter()
-                .map(|(n, f)| (n.to_string(), f))
-                .collect(),
+            forms: [
+                ("testitem", ITEM),
+                ("testmsg", MSG),
+                ("testfn", FUNC),
+                ("testquest", QUEST),
+            ]
+            .into_iter()
+            .map(|(n, f)| (n.to_string(), f))
+            .collect(),
             stats: [
                 ("quests done", 0),
                 ("places found", 1),
@@ -178,8 +193,15 @@ impl Env for Mock {
         })
     }
 
-    fn script_vars(&self, _: u32) -> Option<Vec<Var>> {
-        None
+    fn script_vars(&self, form_id: u32) -> Option<Vec<Var>> {
+        (form_id == QUEST).then(|| {
+            vec![Var {
+                name: "iKey".into(),
+                index: 3,
+                kind: geckcmp_compiler::VarKind::Int,
+                type_byte: 1,
+            }]
+        })
     }
 
     fn enum_value(&self, type_id: u32, name: &str) -> Option<u16> {
@@ -549,4 +571,38 @@ fn function_array_list_follows_the_existing_header() {
     };
     let again = compile(src, &Mock::new(), &prior).unwrap();
     assert_eq!(again.code, listed, "{:02x?}", again.code);
+}
+
+#[test]
+fn quest_variable_as_an_argument_inside_if() {
+    // the argument is the quest's reference and its variable: `r`, entry, `s`, index 3
+    let c = code("if TestNum TestQuest.iKey 1 > 0\r\nTestPing\r\nendif");
+    assert!(has(&c, &[b'r', 1, 0, b's', 3, 0]), "{c:02x?}");
+}
+
+#[test]
+fn commas_before_negative_numbers_and_after_commands() {
+    let plain = code("short x\r\nif TestNum 1 -1 > x\r\nTestPing\r\nendif");
+    assert_eq!(
+        code("short x\r\nif TestNum 1, -1 > x\r\nTestPing\r\nendif"),
+        plain
+    );
+    // inside an xNVSE expression a comma may also follow the command
+    let nv = code("short x\r\nlet x := TestNum 1 2");
+    assert_eq!(code("short x\r\nlet x := TestNum, 1, 2"), nv);
+}
+
+#[test]
+fn parenthesized_argument_inside_a_vanilla_expression() {
+    // `ff ff`, the length, then an xNVSE expression
+    let c = code("short x\r\nif TestNum (x) 2 > 0\r\nTestPing\r\nendif");
+    assert!(has(&c, &[2, 0, 0xFF, 0xFF]), "{c:02x?}");
+}
+
+#[test]
+fn eval_takes_a_whole_expression() {
+    assert_eq!(
+        code("short x\r\neval x = 5"),
+        code("short x\r\neval x := 5")
+    );
 }

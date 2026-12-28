@@ -1017,25 +1017,41 @@ impl Compiler<'_> {
         let mut args: Vec<&[Tok]> = Vec::new();
         while args.len() < cmd.params.len() {
             match t.get(*pos) {
+                // `IsKeyPressed EMLean.iLeanLeftKey`: a quest or reference variable
+                Some(Tok::Ident(_))
+                    if t.get(*pos + 1).is_some_and(|x| x.is_op("."))
+                        && matches!(t.get(*pos + 2), Some(Tok::Ident(_))) =>
+                {
+                    args.push(&t[*pos..*pos + 3]);
+                    *pos += 3;
+                }
                 Some(Tok::Ident(_)) | Some(Tok::Num(_)) | Some(Tok::Str(_)) => {
                     args.push(&t[*pos..*pos + 1]);
                     *pos += 1;
                 }
-                Some(Tok::Op(o)) if o == "(" && cmd.parse == ParseKind::Nvse => {
+                // a parenthesized argument is an xNVSE expression for any command
+                Some(Tok::Op(o)) if o == "(" => {
                     let end = nvse::matching_paren(t, *pos)?;
                     args.push(&t[*pos..=end]);
                     *pos = end + 1;
                 }
-                // `ListGetFormIndex List, rForm > -1`: a comma between arguments
+                // `ListGetFormIndex List, rForm > -1`, `GetFirstRef 43, -1`: a comma between
+                // arguments
                 Some(Tok::Op(o))
                     if o == ","
                         && !args.is_empty()
-                        && matches!(
-                            t.get(*pos + 1),
-                            Some(Tok::Ident(_) | Tok::Num(_) | Tok::Str(_))
-                        ) =>
+                        && match t.get(*pos + 1) {
+                            Some(Tok::Ident(_) | Tok::Num(_) | Tok::Str(_)) => true,
+                            Some(x) => x.is_op("-") && matches!(t.get(*pos + 2), Some(Tok::Num(_))),
+                            None => false,
+                        } =>
                 {
                     *pos += 1;
+                }
+                // a negative number
+                Some(Tok::Op(o)) if o == "-" && matches!(t.get(*pos + 1), Some(Tok::Num(_))) => {
+                    args.push(&t[*pos..*pos + 2]);
+                    *pos += 2;
                 }
                 _ => break,
             }

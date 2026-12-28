@@ -464,6 +464,10 @@ impl Compiler<'_> {
         pos: &mut usize,
         nvse: bool,
     ) -> R<Vec<u8>> {
+        // `ListGetNthForm, List, iPos`: a comma may follow the command, as it may each argument
+        if nvse && t.get(*pos).is_some_and(|x| x.is_op(",")) {
+            *pos += 1;
+        }
         match &cmd.parse {
             ParseKind::Expression => self.expression_args(cmd, t, pos),
             ParseKind::Special(s) if s.eq_ignore_ascii_case("call") => self.call_args(t, pos),
@@ -512,8 +516,15 @@ impl Compiler<'_> {
     /// Expression-style arguments: u8 count, then each argument as a sized xNVSE expression.
     fn expression_args(&mut self, cmd: &Command, t: &[Tok], pos: &mut usize) -> R<Vec<u8>> {
         let mut args = Vec::new();
+        // `eval iTemp = iTemp * 2`, `if eval n := ListGetCount L`: eval's one argument is a
+        // whole expression, assignments included
+        let prec = if cmd.name.eq_ignore_ascii_case("eval") {
+            0
+        } else {
+            ARG_PREC
+        };
         while args.len() < cmd.params.len() && starts_operand(t.get(*pos)) {
-            args.push(sized(self.nv_expr(t, pos, ARG_PREC)?)?);
+            args.push(sized(self.nv_expr(t, pos, prec)?)?);
             if t.get(*pos).is_some_and(|x| x.is_op(",")) {
                 *pos += 1;
             }
