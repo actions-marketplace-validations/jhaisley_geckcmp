@@ -515,3 +515,38 @@ fn ref_declaration_with_assignment_is_one_statement() {
         4
     );
 }
+
+#[test]
+fn percent_q_is_a_quote_in_xnvse_strings() {
+    let c = code("TestSetDouble \"a%qb\" 1");
+    assert!(has(&c, &[3, 0, b'a', b'"', b'b']), "{c:02x?}");
+}
+
+#[test]
+fn function_array_list_follows_the_existing_header() {
+    let src = "scn T\r\narray_var a\r\nBegin Function {}\r\nTestPing\r\nEnd\r\n";
+    // a new script lists no local arrays (as older xNVSE versions write it)
+    let fresh = whole(src).code;
+    let head = |c: &[u8]| {
+        let at = c
+            .windows(4)
+            .position(|w| w == [0x10, 0, 9, 0])
+            .unwrap_or(usize::MAX);
+        at
+    };
+    assert_ne!(head(&fresh), usize::MAX, "{fresh:02x?}");
+    // a record whose header lists `a` (index 1), as newer versions write it, keeps that
+    let at = head(&fresh);
+    let mut listed = fresh.clone();
+    listed[at + 2] = 11; // header payload grows by 2
+    let tail = at + 4 + 2 + 4 + 2; // after event, block length, version and count
+    listed.splice(tail..tail + 1, [1, 1, 0]);
+    let prior = Prior {
+        vars: vec![("a".into(), 1, 0)],
+        last_index: 1,
+        code: listed.clone(),
+        ..Default::default()
+    };
+    let again = compile(src, &Mock::new(), &prior).unwrap();
+    assert_eq!(again.code, listed, "{:02x?}", again.code);
+}

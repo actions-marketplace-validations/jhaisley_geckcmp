@@ -210,6 +210,7 @@ impl Compiler<'_> {
         let blocks = std::mem::take(&mut self.blocks);
         let ifs = std::mem::take(&mut self.ifs);
         let loops = std::mem::take(&mut self.loops);
+        self.lambda_depth += 1;
         let built = (|| -> R<()> {
             self.emit(0x1D, &[])?;
             let mut head = vec![Tok::Ident("Function".into())];
@@ -218,6 +219,7 @@ impl Compiler<'_> {
             body(self)?;
             self.statement(&[Tok::Ident("End".into())])
         })();
+        self.lambda_depth -= 1;
         let inner = std::mem::replace(&mut self.out.code, code);
         self.stmts = stmts;
         self.blocks = blocks;
@@ -242,7 +244,9 @@ impl Compiler<'_> {
     }
 
     /// `Begin Function {a, b}`: version 1, parameter count, (variable index u16, xNVSE type)
-    /// for each, then the count of array parameters (always 0).
+    /// for each, then the script's local array variables (count, then each index): those
+    /// declared before the `Begin` that aren't parameters. A function inside an expression
+    /// lists none.
     pub(crate) fn function_params(&mut self, t: &[Tok]) -> R<Vec<u8>> {
         let mut names = Vec::new();
         // `{ref rActor, int iCount}`: a type before a name declares it, unless it already is
@@ -270,14 +274,35 @@ impl Compiler<'_> {
             }
         }
         let mut p = vec![1, u8::try_from(names.len()).map_err(|e| e.to_string())?];
+        let mut params = Vec::new();
         for n in names {
             let v = self
                 .var(&n)
                 .ok_or_else(|| format!("function parameter {n} is not declared"))?;
             push_u16(&mut p, len16(v.index as usize)?);
             p.push(v.kind.nvse_type());
+            params.push(v.index);
         }
-        p.push(0);
+        // newer xNVSE versions list them, older ones don't, so keep what the record has
+        let arrays: Vec<u32> = if self.lambda_depth == 0 {
+            prior_function_arrays(&self.prior.code)
+                .into_iter()
+                .filter(|&i| {
+                    !params.contains(&i)
+                        && self
+                            .out
+                            .vars
+                            .iter()
+                            .any(|v| v.index == i && v.kind == VarKind::Array)
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        p.push(u8::try_from(arrays.len()).map_err(|e| e.to_string())?);
+        for i in arrays {
+            push_u16(&mut p, len16(i as usize)?);
+        }
         Ok(p)
     }
 
@@ -522,6 +547,31 @@ impl Compiler<'_> {
         }
         Ok(out)
     }
+}
+
+/// The local array variables listed in the first `Begin Function` header of `code`.
+fn prior_function_arrays(code: &[u8]) -> Vec<u32> {
+    let Some(head) = crate::verify::statements(code)
+        .into_iter()
+        .find(|s| s.len() >= 12 && s[0..2] == [0x10, 0] && s[4..6] == [0x0D, 0])
+    else {
+        return Vec::new();
+    };
+    // event (2), block length (4), version (1), count, (index u16, type u8) per parameter
+    let p = &head[4..];
+    let Some(&count) = p.get(7) else {
+        return Vec::new();
+    };
+    let at = 8 + 3 * count as usize;
+    let Some(&arrays) = p.get(at) else {
+        return Vec::new();
+    };
+    (0..arrays as usize)
+        .filter_map(|k| {
+            let o = at + 1 + 2 * k;
+            Some(u32::from(u16::from_le_bytes([*p.get(o)?, *p.get(o + 1)?])))
+        })
+        .collect()
 }
 
 /// Does `(` at `pos - 1` open an inline function (`(begin function {...}`)?

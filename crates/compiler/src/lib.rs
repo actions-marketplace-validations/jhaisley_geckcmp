@@ -142,6 +142,8 @@ struct Compiler<'a> {
     choice: &'a HashMap<String, usize>,
     /// Spellings that named a form held more than once, with how many copies it has.
     spellings: Vec<(String, usize)>,
+    /// How many functions-inside-expressions (lambdas) we're compiling into.
+    lambda_depth: usize,
 }
 
 use std::collections::HashMap;
@@ -214,6 +216,7 @@ fn compile_once(
         used: Default::default(),
         choice,
         spellings: Vec::new(),
+        lambda_depth: 0,
     };
     // a statement with an unclosed `(` goes on over the next lines (an inline
     // `(begin function {} ... end)`); the lines are kept apart by NEWLINE tokens
@@ -745,11 +748,11 @@ impl Compiler<'_> {
         }
         let mut args = split_args(t)?;
         if cmd.parse == ParseKind::Nvse {
-            // xNVSE format strings: %r becomes a newline when compiled
+            // xNVSE format strings: %r becomes a newline and %q a quote when compiled
             for a in &mut args {
                 for tok in a.iter_mut() {
                     if let Tok::Str(s) = tok {
-                        *s = s.replace("%r", "\n");
+                        *s = s.replace("%r", "\n").replace("%q", "\"");
                     }
                 }
             }
