@@ -420,7 +420,13 @@ impl Compiler<'_> {
             }
             Tok::Op(o) if o == "{" => self.arrow_function(t, pos),
             Tok::Op(o) if o == "(" => {
+                let open = *pos - 1;
                 let out = self.nv_expr(t, pos, 0)?;
+                // `(Sv_Construct (a) (b), (c))`: the arguments end at the comma, and xNVSE
+                // drops what follows it up to the parenthesis
+                if t.get(*pos).is_some_and(|x| x.is_op(",")) {
+                    *pos = matching_paren(t, open)?;
+                }
                 if !t.get(*pos).is_some_and(|x| x.is_op(")")) {
                     return Err("missing )".into());
                 }
@@ -538,6 +544,11 @@ impl Compiler<'_> {
                             let end = matching_paren(t, *pos)?;
                             flat.extend_from_slice(&t[*pos..=end]);
                             *pos = end + 1;
+                            // a comma after a parenthesized argument ends the arguments
+                            if t.get(*pos).is_some_and(|x| x.is_op(",")) {
+                                flat.push(Tok::Op(",".into()));
+                                break;
+                            }
                         }
                         Some(Tok::Op(o))
                             if o == "-" && matches!(t.get(*pos + 1), Some(Tok::Num(_))) =>

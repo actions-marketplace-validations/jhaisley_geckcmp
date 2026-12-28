@@ -119,6 +119,9 @@ from the Steam masters in known-differences.md.
   bytecode shows whether it wrote an argument count, and the compile keeps that.
 - A comma after an arrow function's body (`({} => a > 0, b > 2)`): xNVSE ends the body at the
   comma and drops the rest, so the function only checks `a > 0`.
+- A comma after a parenthesized argument
+  (`(Sv_Construct (GetFormDescription M) (GetValueAlt A), (GetValueAlt B))`): xNVSE ends the
+  arguments there and drops the rest, up to the closing parenthesis.
 - An operand right after another in a vanilla expression, with no operator between: a number
   after a command's last argument (`if GetWeaponItemMod 2 W 2 == M`) or a missing `+`
   (`Set Timer to Timer GetSecondsPassed`). The GECK writes it as one more operand.

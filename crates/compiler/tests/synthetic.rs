@@ -801,3 +801,10 @@ fn replaced_command_follows_the_record() {
     let c = build("TestPing", &prior).code;
     assert!(has(&c, &OP_PING_OLD.to_le_bytes()), "{c:02x?}");
 }
+
+#[test]
+fn comma_after_a_parenthesized_argument_ends_the_arguments() {
+    // xNVSE stops at the comma and drops the rest, up to the closing parenthesis
+    let c = code("short x\r\nlet x := (TestNum (x) (x), (x))");
+    assert_eq!(c, code("short x\r\nlet x := (TestNum (x) (x))"));
+}
