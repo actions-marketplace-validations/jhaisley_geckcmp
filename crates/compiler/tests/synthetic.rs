@@ -713,3 +713,21 @@ fn redeclaration_inside_a_lambda_gets_a_new_variable() {
     let set = &outside[outside.len() - 13..];
     assert!(has(&c.code, &set[..8]), "{:02x?}", c.code);
 }
+
+#[test]
+fn no_arguments_follow_the_record_when_parameters_changed() {
+    let op = OP_OUT.to_le_bytes();
+    // the parameters are optional now, so a fresh compile writes a count of 0
+    let counted = [op[0], op[1], 2, 0, 0, 0];
+    assert!(has(&code("TestOut"), &counted));
+    // compiled when the command took no parameters: no count
+    let prior = Prior {
+        code: vec![op[0], op[1], 0, 0],
+        ..Default::default()
+    };
+    let c = build("TestOut", &prior).code;
+    assert!(
+        has(&c, &[op[0], op[1], 0, 0]) && !has(&c, &counted),
+        "{c:02x?}"
+    );
+}

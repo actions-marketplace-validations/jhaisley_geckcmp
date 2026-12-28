@@ -399,6 +399,8 @@ impl Compiler<'_> {
             // `0x1059`, `0b100` lex as names; they are numbers
             Tok::Ident(n) if radix_literal(n).is_some() && self.var(n).is_none() => number(n),
             Tok::Str(s) => {
+                // as in format strings, %r is a newline and %q a quote
+                let s = s.replace("%r", "\n").replace("%q", "\"");
                 let mut out = vec![b'S'];
                 push_u16(&mut out, len16(s.len())?);
                 out.extend(s.bytes());

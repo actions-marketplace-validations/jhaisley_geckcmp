@@ -792,6 +792,20 @@ impl Compiler<'_> {
     /// Encode a command's (or block's) arguments: count + each argument, or nothing when the
     /// command takes no parameters at all.
     fn arguments(&mut self, cmd: &Command, t: &[Tok]) -> R<Vec<u8>> {
+        if t.is_empty() && cmd.parse == ParseKind::Nvse {
+            // a plugin command can gain or lose optional parameters between versions: with
+            // none given, the record shows whether it wrote a count (0) or nothing
+            let op = u16::try_from(cmd.opcode).unwrap_or(0).to_le_bytes();
+            let seen = |tail: &[u8]| {
+                let mut pat = op.to_vec();
+                pat.extend_from_slice(tail);
+                self.prior.code.windows(pat.len()).any(|w| w == pat)
+            };
+            let (count, none) = (seen(&[2, 0, 0, 0]), seen(&[0, 0]));
+            if count != none {
+                return Ok(if count { vec![0, 0] } else { Vec::new() });
+            }
+        }
         if cmd.params.is_empty() && matches!(cmd.parse, ParseKind::Vanilla | ParseKind::Nvse) {
             // the GECK ignores whatever follows a command that takes no parameters, even an
             // expression (`getfurnituremarkerid == 26`)

@@ -114,6 +114,11 @@ from the Steam masters in known-differences.md.
   span several lines. Each compiles to a nested script inside the expression.
 - A variable declared again inside a lambda (YUPDateMasterSCRIPT's `float fValue`) gets a new
   index of its own, as newer xNVSE versions do; the code still reads the first one.
+- `%r` and `%q` in a string inside an xNVSE expression (`let s := "Hack " + $r + "%r(Science"`),
+  as in a command's format string.
+- A plugin command called without arguments whose optional parameters changed between versions
+  (JIP's `GetReticleRange`, `GetItemRefCurrentHealth`, `GetGlobalTimeMultiplier`): the record's
+  bytecode shows whether it wrote an argument count, and the compile keeps that.
 
 ## Running it
 
