@@ -5,13 +5,13 @@ bytecode, variables, references and header the plugin holds (see
 [known-differences.md](known-differences.md) for how matching works). Mods compiled by the GECK
 with xNVSE are a real-world test of the xNVSE syntax beyond the vanilla masters.
 
-**Mods tested:** 35 plugins with scripts, on 2026-12-28 with geckcmp aa0a6f2. 5,551 of 5,713
-scripts identical (97.2%).
+**Mods tested:** 35 plugins with scripts, on 2026-12-28 with geckcmp e267cbd. 5,563 of 5,713
+scripts identical (97.4%).
 
 | Mod (folder) | Plugin | Identical | Main reasons for the rest |
 |---|---|---|---|
 | Advanced Recon - Main File 1 - TECH | Advanced Recon Tech.esm | 60 / 60 |  |
-| Agua Fria | AguaFria.esm | 30 / 41 | unknown object (6); missing ) (3); `$` in arguments (2) |
+| Agua Fria | AguaFria.esm | 36 / 41 | missing ) (3); `$` in arguments (2) |
 | Bad Touch NVSE | Bad Touch.esm | 3 / 4 | unknown name (1) |
 | Beam Rifle Sniper Orange | Beam Rifle Sniper.esp | 1 / 1 |  |
 | Better Brotherhood | Better Brotherhood.esm | 16 / 19 | unknown name (2); bytecode differs (1) |
@@ -30,7 +30,7 @@ scripts identical (97.2%).
 | Fixed ESMs | HonestHearts.esm | 236 / 239 | unknown object (2); bytecode differs (1) |
 | Fixed ESMs | LonesomeRoad.esm | 240 / 242 | unknown object (1); bytecode differs (1) |
 | Fixed ESMs | OldWorldBlues.esm | 274 / 278 | unknown object (3); bytecode differs (1) |
-| Goodies | ExtraGoodies.esp | 44 / 53 | unknown object (7); bytecode differs (2) |
+| Goodies | ExtraGoodies.esp | 50 / 53 | bytecode differs (3) |
 | Goodies | Goodies.esp | 88 / 109 | bytecode differs (17); reads a variable its target no longer has (1); missing ) (1); `2` in expression (1) |
 | JIP Companions Command and Control | JIP Companions Command & Control.esp | 14 / 20 | `.` in expression (2); `$` in expression (1); `:=` in expression (1); unknown command (1) |
 | Just Assorted Mods | JustAssortedMods.esp | 20 / 52 | bytecode differs (18); unknown name (5); `$` in arguments (3); missing ) (2) |
@@ -56,11 +56,8 @@ from the Steam masters in known-differences.md.
   expression (`if eval (iCount = player.GetItemCount X) > 0`), commas inside a vanilla
   `if (...)` (`if (ListGetFormIndex List, rForm > -1)`) and a comma after an arrow function's
   body (`({} => a > 0, b > 2)`); the last three are reported as "missing )".
-- **unknown object:** a name with no matching record. Most are forms from the pre-order packs
-  (`VPreorderCaravan` in CaravanPack.esm and the others). The packs add their records to
-  FalloutNV.esm's FormID space without being masters of the plugin; the GECK had them loaded,
-  geckcmp loads only a plugin's masters. The rest look like stale records, as in
-  known-differences.md.
+- **unknown object:** a name no record has: renamed or deleted since the script was compiled
+  (stale records, as in known-differences.md), or a typo (`VStripMark53'` in Goodies).
 - **`.` in expression:** a quest variable as a command's argument inside `if`
   (`if IsKeyPressed EMLean.iLeanLeftKey`).
 - **bytecode differs:** compiles, but to different bytecode. Not yet investigated; some are
@@ -79,6 +76,9 @@ from the Steam masters in known-differences.md.
 - A comma after the function in `Call` (`Call Fn, 20, 20`).
 - xNVSE double parameters (type 0x2C), written like a float. JIP's `AuxVarSetFlt` takes one;
   a number there was read as an object name.
+- The pre-order packs load alongside a plugin's masters. They add records to FalloutNV.esm's
+  FormID space without being masters (`VPreorderCaravan` in CaravanPack.esm), and the GECK has
+  them loaded. `--load` adds other files the same way; `--no-packs` turns the packs off.
 - Typed parameters in a function header (`Begin Function {ref rActor, int iCount}`) declare
   the ones not declared yet.
 - FormIDs written in hex: bare with 6 to 8 digits (`... 0010AF14`), or quoted with any number
@@ -93,4 +93,5 @@ from the Steam masters in known-differences.md.
 geckcmp verify "<mods>\<Mod>\<Plugin>.esp" --data "<game>\Data" --data "<mods>\<Master's mod>"
 ```
 
-Pass a `--data` folder for every mod that holds one of the plugin's masters.
+Pass a `--data` folder for every mod that holds one of the plugin's masters. The pre-order packs
+are loaded from the game's Data folder when found.
