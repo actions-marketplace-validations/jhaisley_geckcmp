@@ -24,3 +24,49 @@ facts geckcmp has to reproduce, or deliberately ignore.
   (they contain fragments of other strings), so comparisons must mask them.
 - The player reference `0x14` (PlayerRef) is hardcoded in the game, not a record in the master;
   the compiler must know such built-in forms itself.
+
+## Script bytecode (SCDA), as observed
+
+All values little-endian. A statement is `opcode u16, length u16, payload`. A command called on a
+reference is prefixed with `1C 00, reference index u16`.
+
+- `ScriptName`/`scn`: `1D 00 00 00` (no payload).
+- `Begin`: `10 00, len, event u16, block length u32, [parameter count u16, parameters]`. The block
+  length covers everything after the Begin header up to and including the matching `End`
+  (`11 00 00 00`). Events without parameters have no count.
+- `if`/`elseif`: `jump count u16, expression length u16, expression`. The jump count is the number
+  of statements to skip when the condition is false. `else`: `17 00 02 00, jump count`.
+  `endif` is an explicit statement: `19 00 00 00`. `return`: `1E 00 00 00`.
+- `set`: `target, expression length u16, expression`. The target is a variable token
+  (`s`/`f` + index), or `r` + reference index then `s`/`f` + index for `Quest.var`.
+- Commands: `opcode, length, [argument count u16, arguments]`. A command whose definition has no
+  parameters is written with length 0 and no count; one with only optional parameters that were
+  omitted still writes a count of 0.
+
+### Expressions (in `set`, `if`, `elseif`)
+
+Postfix order, each token preceded by a space (`0x20`), parentheses removed:
+- number literals: the source text as written (`2.0` stays the three characters `2.0`);
+- operators: their ASCII text (`==`, `!=`, `&&`, `||`, `<=`, `+`...);
+- local variables: `s` (short/long/int) or `f` (float/ref) + variable index u16;
+- `Quest.var` / `ref.var`: `r` + reference index, then `s`/`f` + the variable's index in that
+  quest's or reference's script;
+- functions: `X` + opcode u16 + argument length u16 [+ count + arguments], optionally preceded by
+  `r` + reference index for `ref.Function`. Arguments inside are binary, as for commands.
+
+### Command arguments
+
+- strings: length u16 + bytes (no terminator);
+- integer parameters: `n` + i32; float parameters: `z` + f64 for a literal;
+- variables: `s`/`f` + index; forms (quest, item, actor, faction, sound, message...): `r` +
+  reference index; a reference variable is also `r`, through an `SCRV` reference entry;
+- enumerations (actor value, animation group, sex, critical stage...): u16 index;
+- axis: the character `X`, `Y` or `Z`.
+- Some commands have their own compilers (e.g. `ShowMessage` appends 7 bytes for its format
+  variables); the command table marks these.
+
+### Variables
+
+Variable indices are not derived from the source alone: the GECK keeps a variable's index across
+edits (save games depend on it) and gives new variables the next free index. geckcmp therefore
+reuses the indices in the script record it replaces and numbers only new variables.
