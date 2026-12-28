@@ -15,8 +15,12 @@ pub struct FormInfo {
 }
 
 pub struct LoadOrder {
-    /// Masters in the target's master order, then the target itself (last).
+    /// Masters in the target's master order, then the target itself, then any extra files
+    /// loaded alongside (see `load_with`). A master's position is its index in the target's
+    /// FormID space, and the target's is the master count.
     pub files: Vec<(String, Plugin)>,
+    /// Position of the target in `files`.
+    target: usize,
     by_edid: HashMap<String, FormInfo>,
     /// target-space FormID -> (file index, path to the record inside that file)
     by_fid: HashMap<u32, (usize, Vec<usize>)>,
@@ -30,46 +34,87 @@ const UNLISTED: usize = usize::MAX;
 impl LoadOrder {
     /// Load `target` and its masters, which are looked up next to it, then in `data_dirs`.
     pub fn load(target: impl AsRef<Path>, data_dirs: &[PathBuf]) -> Result<Self> {
+        Self::load_with(target, data_dirs, &[])
+    }
+
+    /// Like `load`, also loading `extra` files that aren't masters of the target, as the GECK
+    /// does with every active file. Only their records that fall in a master's FormID space
+    /// count (the pre-order packs add records to FalloutNV.esm's space that way); their own
+    /// new records stay out of the target's reach. Extras the target lists as masters are
+    /// loaded once, as masters.
+    pub fn load_with(
+        target: impl AsRef<Path>,
+        data_dirs: &[PathBuf],
+        extra: &[String],
+    ) -> Result<Self> {
         let target = target.as_ref();
         let plugin = Plugin::load(target)?;
         let mut files = Vec::new();
-        for name in plugin.masters()? {
-            let path = find_file(&name, target, data_dirs)?;
-            files.push((name, Plugin::load(&path)?));
+        let masters = plugin.masters()?;
+        for name in &masters {
+            let path = find_file(name, target, data_dirs)?;
+            files.push((name.clone(), Plugin::load(&path)?));
         }
         let own = target
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
+        let mut extras = Vec::new();
+        for name in extra {
+            let listed = masters
+                .iter()
+                .chain([&own])
+                .any(|m| m.eq_ignore_ascii_case(name));
+            if !listed {
+                let path = find_file(name, target, data_dirs)?;
+                extras.push((name.clone(), Plugin::load(&path)?));
+            }
+        }
         files.push((own, plugin));
-        Self::from_files(files)
+        Self::from_parts(files, extras)
     }
 
+    /// `files`: the masters in the target's order, then the target (last).
     pub fn from_files(files: Vec<(String, Plugin)>) -> Result<Self> {
-        let target_index: HashMap<String, usize> = files
+        Self::from_parts(files, Vec::new())
+    }
+
+    /// The masters and target (`files`, target last), plus extra files loaded alongside.
+    pub fn from_parts(files: Vec<(String, Plugin)>, extras: Vec<(String, Plugin)>) -> Result<Self> {
+        let target = files.len() - 1;
+        // position in the target's FormID space, for the masters and the target only
+        let space: HashMap<String, usize> = files
             .iter()
             .enumerate()
             .map(|(i, (n, _))| (n.to_lowercase(), i))
             .collect();
+        let mut files = files;
+        files.extend(extras);
+        // masters, then extras, then the target, so the target's own records win
+        let order: Vec<usize> = (0..target)
+            .chain(target + 1..files.len())
+            .chain([target])
+            .collect();
         let mut by_edid = HashMap::new();
         let mut by_fid = HashMap::new();
-        let mut remaps = Vec::new();
-        for (file_idx, (_, plugin)) in files.iter().enumerate() {
+        let mut remaps = vec![Vec::new(); files.len()];
+        for &file_idx in &order {
+            let plugin = &files[file_idx].1;
             // map this file's own index space to the target's
             let masters = plugin.masters()?;
             let mut remap = Vec::with_capacity(masters.len() + 1);
             for m in &masters {
                 // a master's own master that the target doesn't list: the target can't
                 // reference its forms, so they stay out of reach
-                remap.push(
-                    target_index
-                        .get(&m.to_lowercase())
-                        .copied()
-                        .unwrap_or(UNLISTED),
-                );
+                remap.push(space.get(&m.to_lowercase()).copied().unwrap_or(UNLISTED));
             }
-            remap.push(file_idx);
-            remaps.push(remap.clone());
+            // an extra file's own records are out of reach too
+            remap.push(if file_idx <= target {
+                file_idx
+            } else {
+                UNLISTED
+            });
+            remaps[file_idx] = remap.clone();
             let mut path = Vec::new();
             index_items(&plugin.groups, &mut path, &mut |rec, p| {
                 let hi = (rec.form_id >> 24) as usize;
@@ -95,15 +140,21 @@ impl LoadOrder {
         }
         Ok(Self {
             files,
+            target,
             by_edid,
             by_fid,
             remaps,
         })
     }
 
-    /// The target plugin (last file).
+    /// The target plugin.
     pub fn target(&self) -> &Plugin {
-        &self.files.last().unwrap().1
+        &self.files[self.target].1
+    }
+
+    /// The target's position in `files`, which is also its index in its own FormID space.
+    pub fn target_index(&self) -> usize {
+        self.target
     }
 
     /// Look an EditorID up (case-insensitive), as the GECK does when compiling.
@@ -171,4 +222,77 @@ fn find_file(name: &str, target: &Path, data_dirs: &[PathBuf]) -> Result<PathBuf
         }
     }
     bail!("master {name} not found next to the plugin or in the data folders")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sub(sig: &Sig, data: &[u8]) -> Vec<u8> {
+        let mut v = sig.to_vec();
+        v.extend_from_slice(&(data.len() as u16).to_le_bytes());
+        v.extend_from_slice(data);
+        v
+    }
+
+    fn record(sig: &Sig, fid: u32, body: &[u8]) -> Vec<u8> {
+        let mut v = sig.to_vec();
+        v.extend_from_slice(&(body.len() as u32).to_le_bytes());
+        v.extend_from_slice(&0u32.to_le_bytes());
+        v.extend_from_slice(&fid.to_le_bytes());
+        v.extend_from_slice(&[0; 8]);
+        v.extend_from_slice(body);
+        v
+    }
+
+    /// A plugin with `masters` and one MISC group holding `(editor id, FormID)` records.
+    fn plugin(masters: &[&str], records: &[(&str, u32)]) -> Plugin {
+        let mut hdr = sub(b"HEDR", &[0; 12]);
+        for m in masters {
+            hdr.extend(sub(b"MAST", format!("{m}\0").as_bytes()));
+            hdr.extend(sub(b"DATA", &[0; 8]));
+        }
+        let mut out = record(b"TES4", 0, &hdr);
+        let mut children = Vec::new();
+        for (edid, fid) in records {
+            children.extend(record(
+                b"MISC",
+                *fid,
+                &sub(b"EDID", format!("{edid}\0").as_bytes()),
+            ));
+        }
+        out.extend_from_slice(b"GRUP");
+        out.extend_from_slice(&((24 + children.len()) as u32).to_le_bytes());
+        out.extend_from_slice(b"MISC");
+        out.extend_from_slice(&[0; 12]);
+        out.extend(children);
+        Plugin::parse(&out).unwrap()
+    }
+
+    #[test]
+    fn extra_files_add_only_records_in_a_masters_space() {
+        let base = plugin(&[], &[("BaseThing", 0x0000_0900)]);
+        // a pack: one record added to Base.esm's space, one of its own
+        let pack = plugin(
+            &["Base.esm"],
+            &[("PackInjected", 0x0000_0A00), ("PackOwn", 0x0100_0800)],
+        );
+        let modp = plugin(&["Base.esm"], &[("ModThing", 0x0100_0800)]);
+        let lo = LoadOrder::from_parts(
+            vec![("Base.esm".into(), base), ("Mod.esp".into(), modp)],
+            vec![("Pack.esm".into(), pack)],
+        )
+        .unwrap();
+        assert_eq!(lo.target_index(), 1);
+        assert_eq!(lo.lookup("PackInjected").unwrap().form_id, 0x0000_0A00);
+        assert!(
+            lo.lookup("PackOwn").is_none(),
+            "the pack's own records are out of reach"
+        );
+        // the target's own records keep its index, and win over the pack's same low bytes
+        assert_eq!(lo.lookup("ModThing").unwrap().form_id, 0x0100_0800);
+        let rec = lo.record(0x0100_0800).unwrap();
+        assert_eq!(rec.editor_id().unwrap().as_deref(), Some("ModThing"));
+        assert_eq!(lo.to_target(2, 0x0100_0800) >> 24, 0xFF);
+    }
 }

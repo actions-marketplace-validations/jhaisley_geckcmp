@@ -42,6 +42,13 @@ enum Command {
         /// Command tables (all.json from `extract --live`, else vanilla.json).
         #[arg(long)]
         tables: Option<PathBuf>,
+        /// Also load this plugin, as the GECK loads every active file (repeatable). Only its
+        /// records in a master's FormID space count. The pre-order packs are loaded when found.
+        #[arg(long)]
+        load: Vec<String>,
+        /// Don't load the pre-order packs.
+        #[arg(long)]
+        no_packs: bool,
         /// Write the result here instead of replacing the plugin.
         #[arg(long)]
         out: Option<PathBuf>,
@@ -65,6 +72,13 @@ enum Command {
         /// Command tables (all.json from `extract --live`, else vanilla.json).
         #[arg(long)]
         tables: Option<PathBuf>,
+        /// Also load this plugin, as the GECK loads every active file (repeatable). Only its
+        /// records in a master's FormID space count. The pre-order packs are loaded when found.
+        #[arg(long)]
+        load: Vec<String>,
+        /// Don't load the pre-order packs.
+        #[arg(long)]
+        no_packs: bool,
         /// How many examples to print per failure kind.
         #[arg(long, default_value_t = 5)]
         show: usize,
@@ -101,27 +115,67 @@ fn main() -> Result<()> {
             plugin,
             data,
             tables,
+            load,
+            no_packs,
             show,
             only,
-        } => verify(&plugin, &data, tables, show, only.as_deref()),
+        } => {
+            let extra = extra_files(&plugin, &data, load, no_packs);
+            verify(&plugin, &data, &extra, tables, show, only.as_deref())
+        }
         Command::Compile {
             plugin,
             scripts,
             data,
             tables,
+            load,
+            no_packs,
             out,
             dry_run,
             fresh,
         } => compile(
             &plugin,
             scripts.as_deref(),
-            &data,
+            &Files {
+                data: &data,
+                extra: &extra_files(&plugin, &data, load, no_packs),
+            },
             tables,
             out.as_deref(),
             dry_run,
             fresh,
         ),
     }
+}
+
+/// The pre-order packs add records to FalloutNV.esm's FormID space without being masters;
+/// mods use them, and the GECK has them loaded.
+const PACKS: [&str; 4] = [
+    "ClassicPack.esm",
+    "MercenaryPack.esm",
+    "TribalPack.esm",
+    "CaravanPack.esm",
+];
+
+/// Files to load alongside the masters: `load`, then the packs found next to the plugin or in
+/// `data` (unless `no_packs`).
+fn extra_files(
+    plugin: &std::path::Path,
+    data: &[PathBuf],
+    mut load: Vec<String>,
+    no_packs: bool,
+) -> Vec<String> {
+    if !no_packs {
+        let found = |name: &str| {
+            plugin
+                .parent()
+                .into_iter()
+                .chain(data.iter().map(|d| d.as_path()))
+                .any(|d| d.join(name).is_file())
+        };
+        load.extend(PACKS.iter().filter(|p| found(p)).map(|p| p.to_string()));
+    }
+    load
 }
 
 #[cfg(windows)]
@@ -205,6 +259,7 @@ fn load_tables(path: Option<PathBuf>) -> Result<geckcmp_tables::Tables> {
 fn verify(
     plugin: &std::path::Path,
     data: &[PathBuf],
+    extra: &[String],
     tables: Option<PathBuf>,
     show: usize,
     only: Option<&str>,
@@ -212,9 +267,9 @@ fn verify(
     use geckcmp_compiler::verify::{verify_record, Outcome};
     use std::collections::BTreeMap;
     let tables = load_tables(tables)?;
-    let lo = geckcmp_esp::loadorder::LoadOrder::load(plugin, data)?;
+    let lo = geckcmp_esp::loadorder::LoadOrder::load_with(plugin, data, extra)?;
     let env = geckcmp_compiler::env::Project::new(&tables, &lo);
-    let target = lo.files.len() - 1;
+    let target = lo.target_index();
     let to_target = |raw: u32| lo.to_target(target, raw);
     let mut total = 0;
     let mut matched = 0;
@@ -299,16 +354,23 @@ fn sources(dir: &std::path::Path) -> Result<std::collections::HashMap<String, St
     Ok(map)
 }
 
+/// Where a plugin's masters are found, and the extra files loaded alongside them.
+struct Files<'a> {
+    data: &'a [PathBuf],
+    extra: &'a [String],
+}
+
 fn compile(
     plugin: &std::path::Path,
     scripts: Option<&std::path::Path>,
-    data: &[PathBuf],
+    files: &Files,
     tables: Option<PathBuf>,
     out: Option<&std::path::Path>,
     dry_run: bool,
     fresh: bool,
 ) -> Result<()> {
     use geckcmp_compiler::write::{compile_into, Change};
+    let Files { data, extra } = *files;
     let tables = load_tables(tables)?;
     let sources = match scripts {
         Some(d) => sources(d)?,
@@ -320,21 +382,32 @@ fn compile(
         .to_string_lossy()
         .into_owned();
     let mut current = geckcmp_esp::Plugin::load(plugin)?;
+    let find = |m: &str| {
+        data.iter()
+            .map(|d| d.join(m))
+            .chain(plugin.parent().map(|p| p.join(m)))
+            .find(|p| p.is_file())
+            .ok_or_else(|| anyhow::anyhow!("{m} not found"))
+    };
+    // extra files don't change between passes; the ones listed as masters load as masters
+    let masters_now = current.masters()?;
+    let mut extras = Vec::new();
+    for e in extra {
+        if !masters_now.iter().any(|m| m.eq_ignore_ascii_case(e)) && !e.eq_ignore_ascii_case(&name)
+        {
+            extras.push((e.clone(), geckcmp_esp::Plugin::load(find(e)?)?));
+        }
+    }
     let mut rewritten = std::collections::BTreeSet::new();
     // a script can read another script's variables, so compile until nothing changes
     for pass in 1..=4 {
         let mut masters = Vec::new();
         for m in current.masters()? {
-            let path = data
-                .iter()
-                .map(|d| d.join(&m))
-                .chain(plugin.parent().map(|p| p.join(&m)))
-                .find(|p| p.is_file())
-                .ok_or_else(|| anyhow::anyhow!("master {m} not found"))?;
+            let path = find(&m).map_err(|_| anyhow::anyhow!("master {m} not found"))?;
             masters.push((m, geckcmp_esp::Plugin::load(path)?));
         }
         masters.push((name.clone(), current.clone()));
-        let lo = geckcmp_esp::loadorder::LoadOrder::from_files(masters)?;
+        let lo = geckcmp_esp::loadorder::LoadOrder::from_parts(masters, extras.clone())?;
         let env = geckcmp_compiler::env::Project::new(&tables, &lo);
         let mut next = current.clone();
         let mut changed = 0;
