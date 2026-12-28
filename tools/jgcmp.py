@@ -1,0 +1,235 @@
+"""Check geckcmp's command tables against the JohnnyGuitar NVSE source.
+
+For every command registered in NVSEPlugin_Load, compute its opcode (from each SetOpcodeBase, one
+per REG_CMD or REG_TYPED_CMD) and compare the name, short name, parameter count, parameter types
+and optional flags with all.json at that opcode. Macro argument positions are read from the
+macros' own #define signatures, so other plugins built on the xNVSE headers mostly work too
+(pass --main). Check out the commit that matches your installed plugin: the opcodes tell, since
+a wrong commit shows commands one slot off. The source is only read, nothing from it is copied.
+
+    uv run tools/jgcmp.py <JohnnyGuitarNVSE checkout> [--tables local/tables/all.json]
+
+Exits 1 when anything differs.
+"""
+import argparse, glob, json, os, re, sys
+from collections import defaultdict
+
+ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+ap.add_argument("source", help="JohnnyGuitarNVSE checkout")
+ap.add_argument("--main", default="JG/JohnnyGuitarNVSE.cpp", help="the file with NVSEPlugin_Load, in the checkout")
+ap.add_argument("--tables", default="local/tables/all.json", help="geckcmp's tables (from extract --live)")
+ap.add_argument("--show", type=int, default=40, help="how many examples to print per kind")
+opts = ap.parse_args()
+SRC = os.path.normpath(opts.source)
+MAIN = os.path.normpath(os.path.join(SRC, opts.main))
+TABLES, SHOW = opts.tables, opts.show
+
+files = {os.path.normpath(f): open(f, encoding="utf-8", errors="replace").read()
+         for e in ("**/*.h", "**/*.hpp", "**/*.cpp") for f in glob.glob(os.path.join(SRC, e), recursive=True)}
+
+def strip_comments(t):
+    t = re.sub(r"/\*.*?\*/", " ", t, flags=re.S)
+    return re.sub(r"//[^\n]*", " ", t)
+
+texts = {f: strip_comments(t) for f, t in files.items()}
+alltext = "\n".join(texts.values())
+
+# --- type values --------------------------------------------------------------------------
+vals = {}
+for m in re.finditer(r"enum\s+(?:class\s+)?\w*\s*(?::\s*\w+\s*)?\{(.*?)\}", alltext, re.S):
+    body = m.group(1)
+    if "kTokenType_" not in body and "kParamType_" not in body and "kNVSEParamType_" not in body:
+        continue
+    i = 0
+    for part in body.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        k, _, v = part.partition("=")
+        k = k.strip()
+        if v.strip():
+            try:
+                i = int(eval(re.sub(r"\b\w+::", "", v.strip()), {}, vals))
+            except Exception:
+                continue
+        if re.fullmatch(r"\w+", k):
+            vals.setdefault(k, i)
+        i += 1
+
+def type_value(expr):
+    try:
+        return int(eval(re.sub(r"\b\w+::", "", expr), {}, vals))
+    except Exception:
+        return None
+
+# --- parameter arrays -----------------------------------------------------------------------
+objmacros = {}
+for t in files.values():
+    for m in re.finditer(r"#define[ \t]+(\w+)[ \t]+((?:[^\n]*\\\n)*[^\n]*)", t):
+        body = m.group(2).replace("\\\n", " ")
+        if "{" in body and "ParamType" in body:
+            objmacros[m.group(1)] = strip_comments(body)
+
+def expand(t):
+    for _ in range(3):
+        t = re.sub(r"\b(\w+)\b", lambda w: objmacros.get(w.group(1), w.group(1)), t)
+    return t
+
+ENTRY = re.compile(r'\{\s*(?:(?:\.typeStr\s*=\s*)?"([^"]*)"\s*,\s*)?(?:\.typeID\s*=\s*)?([\w:|()\s]+?)\s*'
+                   r'(?:,\s*(?:\.isOptional\s*=\s*)?(\w+)\s*)?\}')
+arrays = {}
+for t in texts.values():
+    for m in re.finditer(r"ParamInfo\s+(\w+)\s*\[[^\]]*\]\s*=\s*\{(.*?)\}\s*;", t, re.S):
+        arrays[m.group(1)] = [(n, ty, o not in ("", "0", "false"))
+                              for n, ty, o in ENTRY.findall(expand(m.group(2)))]
+
+# --- macros: positions of name / altName / numParams / paramInfo, from the signatures ----
+def split_args(s, start):
+    depth, i, cur, args, quote = 0, start, "", [], None
+    while i < len(s):
+        c = s[i]
+        if quote:
+            cur += c
+            if c == "\\":
+                cur += s[i + 1]
+                i += 1
+            elif c == quote:
+                quote = None
+        elif c in "\"'":
+            quote = c
+            cur += c
+        elif c == "(":
+            depth += 1
+            if depth > 1:
+                cur += c
+        elif c == ")":
+            depth -= 1
+            if depth == 0:
+                args.append(cur.strip())
+                return args
+            cur += c
+        elif c == "," and depth == 1:
+            args.append(cur.strip())
+            cur = ""
+        else:
+            cur += c
+        i += 1
+    return None
+
+macros = {}   # name -> ("info", positions) or ("wrap", params, body)
+for t in files.values():
+    for m in re.finditer(r"#define[ \t]+(DEFINE_\w+)\(([^)]*)\)[ \t]*((?:[^\n]*\\\n)*[^\n]*)", t):
+        params = [p.strip() for p in m.group(2).split(",")]
+        body = m.group(3).replace("\\\n", " ")
+        if "CommandInfo" in body:
+            pos = {p: params.index(p) for p in ("name", "altName", "numParams", "paramInfo") if p in params}
+            macros[m.group(1)] = ("info", pos)
+        elif re.match(r"\s*DEFINE_\w+\s*\(", body):
+            macros[m.group(1)] = ("wrap", params, body.strip().rstrip(";"))
+
+defs = defaultdict(list)
+def define(macro, args, where):
+    kind = macros.get(macro)
+    if not kind:
+        return
+    if kind[0] == "wrap":
+        sub = dict(zip(kind[1], args))
+        body = re.sub(r"\b\w+\b", lambda w: sub.get(w.group(0), w.group(0)), kind[2])
+        m = re.match(r"\s*(DEFINE_\w+)\s*", body)
+        a = split_args(body, m.end())
+        if a is not None:
+            define(m.group(1), a, where)
+        return
+    pos = kind[1]
+    if "name" not in pos or "paramInfo" not in pos or len(args) <= pos["paramInfo"]:
+        return
+    name, pname = args[pos["name"]], args[pos["paramInfo"]]
+    params = [] if pname in ("nullptr", "NULL", "0", "") else arrays.get(pname)
+    if params is not None and "numParams" in pos:
+        try:
+            params = params[: int(args[pos["numParams"]], 0)]
+        except ValueError:
+            pass
+    alt = args[pos["altName"]] if "altName" in pos else ""
+    defs[name].append(dict(name=name, alt=alt, params=params, pname=pname, where=os.path.relpath(where, SRC)))
+
+for f, t in texts.items():
+    for m in re.finditer(r"(?<![#\w])(DEFINE_\w+)\s*\(", t):
+        if re.search(r"#\s*define\s*$", t[max(0, m.start() - 20):m.start()]):
+            continue
+        args = split_args(t, m.end() - 1)
+        if args:
+            define(m.group(1), args, f)
+
+# --- registration -------------------------------------------------------------------------
+main = texts[MAIN]
+load = main[main.index("NVSEPlugin_Load"):]
+registered, op = [], None
+for m in re.finditer(r"SetOpcodeBase\((0x[0-9A-Fa-f]+)\)|\bREG_(?:TYPED_)?CMD\(\s*(\w+)|\bREG_EMPTY\b", load):
+    if m.group(1):
+        op = int(m.group(1), 16)
+    elif op is not None:
+        if m.group(2):
+            registered.append((m.group(2), op))
+        op += 1
+
+# --- compare ------------------------------------------------------------------------------
+tables = json.load(open(TABLES, encoding="utf-8"))
+by_op = {c["opcode"]: c for c in tables["script"]}
+by_name = defaultdict(list)
+for c in tables["script"]:
+    by_name[c["name"].lower()].append(c)
+
+out = defaultdict(list)
+seen = set()
+nparams = 0
+for name, opc in registered:
+    d = defs.get(name, [None])[-1]
+    c = by_op.get(opc)
+    if c is None or c["name"].lower() != name.lower():
+        others = [f"{x['opcode']:#06x}" for x in by_name.get(name.lower(), [])]
+        out["name at its opcode"].append(
+            f"{name} {opc:#06x}: tables have {c['name'] if c else 'nothing'} there"
+            + (f"; {name} is at {', '.join(others)}" if others else ""))
+        continue
+    seen.add(opc)
+    if d is None:
+        out["definition not found"].append(name)
+        continue
+    if d["params"] is None:
+        out["parameter array not parsed"].append(f"{name}: {d['pname']}")
+        continue
+    src = [(type_value(t), o) for _, t, o in d["params"]]
+    tab = [(p["type_id"], p["optional"]) for p in c["params"]]
+    if len(src) != len(tab):
+        out["parameter count"].append(f"{name} {opc:#06x}: source {len(src)}, tables {len(tab)}")
+        continue
+    nparams += len(src)
+    for i, ((st, so), (tt, to), (_, tname, _)) in enumerate(zip(src, tab, d["params"])):
+        if st is None:
+            out["type name not resolved"].append(f"{name} #{i + 1}: {tname}")
+        elif st != tt:
+            out["parameter type"].append(f"{name} #{i + 1}: source {tname} ({st:#x}), tables {tt:#x}")
+        if so != to:
+            out["optional flag"].append(f"{name} #{i + 1}: source {'optional' if so else 'required'}, tables {'optional' if to else 'required'}")
+    if d["alt"] and d["alt"].lower() != (c.get("short_name") or "").lower():
+        out["short name"].append(f"{name}: source {d['alt']}, tables {c.get('short_name') or '(none)'}")
+
+lo, hi = min(o for _, o in registered), max(o for _, o in registered)
+for c in tables["script"]:
+    if lo <= c["opcode"] <= hi and c["opcode"] not in seen and c.get("name") not in ("", "NONE"):
+        out["in the tables' range, not registered by the source"].append(f"{c['name']} {c['opcode']:#06x}")
+for c in tables["script"]:
+    if hi < c["opcode"] <= (hi | 0xFF) and c.get("name") not in ("", "NONE"):
+        out["in the tables just past the source's last opcode"].append(f"{c['name']} {c['opcode']:#06x}")
+
+print(f"{len(registered)} commands registered ({lo:#06x}..{hi:#06x}), {len(seen)} matched by opcode "
+      f"and name, {nparams} parameters compared")
+for k, v in out.items():
+    print(f"\n== {k} ({len(v)})")
+    for line in v[:SHOW]:
+        print("  ", line)
+    if len(v) > SHOW:
+        print(f"   ... {len(v) - SHOW} more")
+print("\nno differences" if not out else f"\n{sum(map(len, out.values()))} difference(s)")
+sys.exit(1 if out else 0)

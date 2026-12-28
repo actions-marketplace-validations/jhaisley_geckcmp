@@ -48,6 +48,38 @@ same bytecode as against the real masters: all of the mod tests and the DLC mast
 the same either way. The index is still made from your game files, so it is for your own
 machines and runners, not for publishing.
 
+## Checking the tables against plugin sources
+
+`extract --live` reads the xNVSE and plugin commands from a running GECK, so the tables are what
+your installed plugins define. Three scripts in `tools/` check that against the plugins'
+published source: for every command a plugin registers, its name, short name, parameter count,
+parameter types and optional flags must match `local/tables/all.json`. The JIP and JohnnyGuitar
+checks also compute each command's opcode from the source's registration order and compare at
+that opcode. Each exits 1 when anything differs. Rerun them after updating xNVSE or a plugin
+(and rerunning `extract --live`).
+
+Check out the source version that matches what you have installed:
+
+```
+git clone --depth 1 --branch 6.4.5 https://github.com/xNVSE/NVSE xnvse
+uv run tools/nvsecmp.py xnvse
+
+git clone https://github.com/jazzisparis/JIP-LN-NVSE jip
+git -C jip checkout $(git -C jip log -1 --format=%h --grep "Update 57.30")
+uv run tools/jipcmp.py jip
+
+git clone https://github.com/carxt/JohnnyGuitarNVSE jg
+git -C jg checkout 6b5ee87          # 5.20 as released; not every release is tagged
+uv run tools/jgcmp.py jg
+```
+
+The versions shown are xNVSE 6.4.5, JIP LN 57.30 and JohnnyGuitar 5.20, which give no
+differences. A JohnnyGuitar commit that doesn't match the release shows commands one opcode
+off. The xNVSE check skips its debug-only commands and the `con_` commands it copies from the
+console table at runtime. `jgcmp.py` reads macro signatures rather than assuming them, so with
+`--main` it works for other plugins built on the xNVSE headers. The scripts only read the
+source; nothing from it is copied into this repository.
+
 ## GitHub Action
 
 geckcmp can run in a mod's CI on Linux or Windows. The runner needs two things made from your
