@@ -5,8 +5,8 @@ bytecode, variables, references and header the plugin holds (see
 [known-differences.md](known-differences.md) for how matching works). Mods compiled by the GECK
 with xNVSE are a real-world test of the xNVSE syntax beyond the vanilla masters.
 
-**Mods tested:** 35 plugins with scripts, on 2026-12-28 with geckcmp 630a1aa. 5,651 of 5,713
-scripts identical (98.9%).
+**Mods tested:** 35 plugins with scripts, on 2026-12-28 with geckcmp af9a2db. 5,656 of 5,713
+scripts identical (99.0%).
 
 | Mod (folder) | Plugin | Identical | Main reasons for the rest |
 |---|---|---|---|
@@ -43,8 +43,8 @@ scripts identical (98.9%).
 | Unofficial Patch NVSE Plus | Unofficial Patch NVSE Plus.esp | 69 / 70 | bytecode differs (1) |
 | Vanessa | VanessaFollowerNV.esm | 305 / 308 | `GetSecondsPassed` in expression (1); unknown command (1); unknown object (1) |
 | Vanilla UI Plus (New Vegas) | Vanilla UI Plus.esp | 5 / 7 | unknown block type _Function (1); unknown object (1) |
-| YUP - Base Game and All DLC | YUP - Base Game + All DLC.esm | 920 / 924 | bytecode differs (3); header differs (1) |
-| YUPDate | YUPDate.esm | 124 / 131 | bytecode differs (7) |
+| YUP - Base Game and All DLC | YUP - Base Game + All DLC.esm | 923 / 924 | header differs (1) |
+| YUPDate | YUPDate.esm | 126 / 131 | bytecode differs (5) |
 
 "Fixed ESMs" are VNV's patched copies of the vanilla masters, so their counts differ slightly
 from the Steam masters in known-differences.md.
@@ -101,6 +101,8 @@ from the Steam masters in known-differences.md.
 - An arrow function's body is a whole expression, an assignment included
   (`({} => EMSprint.iSprintJumping = 1)`).
 - `foreach (array_var a <- b)`: parentheses around the whole loop expression.
+- An EditorID that several files define (three DLCs each have a
+  `FadeToBlackAndBackQuickHalfsISFX`) resolves to the form the record already references.
 - Typed parameters in a function header (`Begin Function {ref rActor, int iCount}`) declare
   the ones not declared yet.
 - FormIDs written in hex: bare with 6 to 8 digits (`... 0010AF14`), or quoted with any number
