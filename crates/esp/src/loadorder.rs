@@ -20,6 +20,8 @@ pub struct LoadOrder {
     by_edid: HashMap<String, FormInfo>,
     /// target-space FormID -> (file index, path to the record inside that file)
     by_fid: HashMap<u32, (usize, Vec<usize>)>,
+    /// per file: its own master index -> target file index
+    remaps: Vec<Vec<usize>>,
 }
 
 impl LoadOrder {
@@ -48,6 +50,7 @@ impl LoadOrder {
             .collect();
         let mut by_edid = HashMap::new();
         let mut by_fid = HashMap::new();
+        let mut remaps = Vec::new();
         for (file_idx, (_, plugin)) in files.iter().enumerate() {
             // map this file's own index space to the target's
             let masters = plugin.masters()?;
@@ -60,6 +63,7 @@ impl LoadOrder {
                 );
             }
             remap.push(file_idx);
+            remaps.push(remap.clone());
             let mut path = Vec::new();
             index_items(&plugin.groups, &mut path, &mut |rec, p| {
                 let hi = (rec.form_id >> 24) as usize;
@@ -84,6 +88,7 @@ impl LoadOrder {
             files,
             by_edid,
             by_fid,
+            remaps,
         })
     }
 
@@ -99,13 +104,25 @@ impl LoadOrder {
 
     /// The winning record for a target-space FormID.
     pub fn record(&self, form_id: u32) -> Option<&Record> {
+        self.record_in(form_id).map(|(_, r)| r)
+    }
+
+    /// Convert a FormID stored inside file `file` (e.g. in a subrecord) to the target's space.
+    pub fn to_target(&self, file: usize, raw: u32) -> u32 {
+        let remap = &self.remaps[file];
+        let hi = ((raw >> 24) as usize).min(remap.len() - 1);
+        (raw & 0x00FF_FFFF) | ((remap[hi] as u32) << 24)
+    }
+
+    /// The winning record for a target-space FormID, with the index of the file holding it.
+    pub fn record_in(&self, form_id: u32) -> Option<(usize, &Record)> {
         let (file, path) = self.by_fid.get(&form_id)?;
         let mut items = &self.files[*file].1.groups;
         let mut found = None;
         for (depth, &i) in path.iter().enumerate() {
             match &items[i] {
                 crate::Item::Group(g) => items = &g.items,
-                crate::Item::Record(r) if depth + 1 == path.len() => found = Some(r),
+                crate::Item::Record(r) if depth + 1 == path.len() => found = Some((*file, r)),
                 crate::Item::Record(_) => return None,
             }
         }

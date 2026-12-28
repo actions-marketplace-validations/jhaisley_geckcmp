@@ -1,1 +1,717 @@
 //! GECK-syntax script compiler.
+//!
+//! `compile` turns script source into the pieces of a script record: the bytecode (SCDA), the
+//! local variables (SLSD/SCVR) and the reference list (SCRO/SCRV). Variable indices come from the
+//! record being replaced, as in the GECK. See `docs/format-notes.md` for the encoding.
+
+pub mod env;
+pub mod lexer;
+pub mod verify;
+
+use env::{Env, FormKind};
+use geckcmp_tables::{Command, ParseKind};
+use lexer::{tokenize, Tok};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VarKind {
+    Int,
+    Float,
+    Ref,
+}
+
+impl VarKind {
+    /// The expression/argument code for a variable of this kind.
+    pub fn code(self) -> u8 {
+        match self {
+            VarKind::Int => b's',
+            VarKind::Float | VarKind::Ref => b'f',
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Var {
+    pub name: String,
+    pub index: u32,
+    pub kind: VarKind,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum RefEntry {
+    /// A form, by FormID in the plugin's index space (SCRO).
+    Form(u32),
+    /// A local reference variable, by variable index (SCRV).
+    Var(u32),
+}
+
+/// What the record being replaced already holds: variable indices are kept by name.
+#[derive(Clone, Debug, Default)]
+pub struct Prior {
+    pub vars: Vec<(String, u32)>,
+    /// The record's highest variable index (SCHR), so new variables never reuse an old one.
+    pub last_index: u32,
+    /// The record's reference list (SCRO/SCRV), kept in order; new references are appended.
+    pub refs: Vec<RefEntry>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Compiled {
+    pub code: Vec<u8>,
+    pub vars: Vec<Var>,
+    pub refs: Vec<RefEntry>,
+    /// Highest variable index in use (or ever used: the GECK never lowers it).
+    pub last_index: u32,
+    /// How many references kept from the prior list are no longer used by the code.
+    pub unused_refs: usize,
+}
+
+#[derive(Debug)]
+pub struct Error {
+    pub line: usize,
+    pub message: String,
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "line {}: {}", self.line, self.message)
+    }
+}
+
+impl std::error::Error for Error {}
+
+type R<T> = Result<T, String>;
+
+struct IfFrame {
+    /// Offset of the jump-count field to patch.
+    jump_at: usize,
+    /// Statement number of the branch statement.
+    stmt: usize,
+}
+
+struct Compiler<'a> {
+    env: &'a dyn Env,
+    out: Compiled,
+    prior: &'a Prior,
+    next_index: u32,
+    stmts: usize,
+    /// Open Begin blocks: (offset of the block length field, offset just after Begin).
+    blocks: Vec<(usize, usize)>,
+    ifs: Vec<IfFrame>,
+    /// Reference entries the code actually uses.
+    used: std::collections::HashSet<RefEntry>,
+}
+
+pub fn compile(source: &str, env: &dyn Env, prior: &Prior) -> Result<Compiled, Error> {
+    let mut c = Compiler {
+        env,
+        out: Compiled {
+            refs: prior.refs.clone(),
+            ..Default::default()
+        },
+        prior,
+        next_index: prior
+            .vars
+            .iter()
+            .map(|v| v.1)
+            .max()
+            .unwrap_or(0)
+            .max(prior.last_index)
+            + 1,
+        stmts: 0,
+        blocks: Vec::new(),
+        ifs: Vec::new(),
+        used: Default::default(),
+    };
+    for (n, line) in source.lines().enumerate() {
+        let toks = tokenize(line).map_err(|m| Error {
+            line: n + 1,
+            message: m,
+        })?;
+        if toks.iter().all(|t| matches!(t, Tok::Op(_))) {
+            continue;
+        }
+        c.statement(&toks).map_err(|m| Error {
+            line: n + 1,
+            message: m,
+        })?;
+    }
+    c.out.last_index = c
+        .out
+        .vars
+        .iter()
+        .map(|v| v.index)
+        .max()
+        .unwrap_or(0)
+        .max(prior.last_index);
+    c.out.unused_refs = c.out.refs.len() - c.used.len();
+    Ok(c.out)
+}
+
+fn push_u16(b: &mut Vec<u8>, v: u16) {
+    b.extend_from_slice(&v.to_le_bytes());
+}
+
+fn len16(n: usize) -> R<u16> {
+    u16::try_from(n).map_err(|_| "statement too long".to_string())
+}
+
+impl Compiler<'_> {
+    fn emit(&mut self, opcode: u16, payload: &[u8]) -> R<()> {
+        push_u16(&mut self.out.code, opcode);
+        push_u16(&mut self.out.code, len16(payload.len())?);
+        self.out.code.extend_from_slice(payload);
+        self.stmts += 1;
+        Ok(())
+    }
+
+    fn var(&self, name: &str) -> Option<&Var> {
+        self.out
+            .vars
+            .iter()
+            .find(|v| v.name.eq_ignore_ascii_case(name))
+    }
+
+    fn declare(&mut self, name: &str, kind: VarKind) -> R<()> {
+        if let Some(v) = self.var(name).cloned() {
+            // the GECK accepts a repeated declaration: it writes the variable again, same index
+            self.out.vars.push(Var {
+                name: name.to_string(),
+                ..v
+            });
+            return Ok(());
+        }
+        let index = match self
+            .prior
+            .vars
+            .iter()
+            .find(|v| v.0.eq_ignore_ascii_case(name))
+        {
+            Some(v) => v.1,
+            None => {
+                let i = self.next_index;
+                self.next_index += 1;
+                i
+            }
+        };
+        self.out.vars.push(Var {
+            name: name.to_string(),
+            index,
+            kind,
+        });
+        Ok(())
+    }
+
+    /// 1-based index of a reference entry, adding it if new.
+    fn reference(&mut self, entry: RefEntry) -> R<u16> {
+        self.used.insert(entry);
+        let i = match self.out.refs.iter().position(|e| *e == entry) {
+            Some(i) => i,
+            None => {
+                self.out.refs.push(entry);
+                self.out.refs.len() - 1
+            }
+        };
+        len16(i + 1)
+    }
+
+    /// Reference index for a name used as an object: a ref variable or a form.
+    fn ref_for(&mut self, name: &str) -> R<u16> {
+        if let Some(v) = self.var(name) {
+            let idx = v.index;
+            return self.reference(RefEntry::Var(idx));
+        }
+        let f = self
+            .env
+            .form(name)
+            .ok_or_else(|| format!("unknown object {name}"))?;
+        self.reference(RefEntry::Form(f.form_id))
+    }
+
+    fn statement(&mut self, t: &[Tok]) -> R<()> {
+        let head = t[0].text().to_ascii_lowercase();
+        match head.as_str() {
+            "scn" | "scriptname" => self.emit(0x1D, &[]),
+            "short" | "int" | "long" => self.declare(name_of(t)?, VarKind::Int),
+            "float" => self.declare(name_of(t)?, VarKind::Float),
+            "ref" | "reference" => self.declare(name_of(t)?, VarKind::Ref),
+            "begin" => self.begin(&t[1..]),
+            "end" => {
+                self.emit(0x11, &[])?;
+                let (field, start) = self.blocks.pop().ok_or("End without Begin")?;
+                let len = u32::try_from(self.out.code.len() - start).map_err(|e| e.to_string())?;
+                self.out.code[field..field + 4].copy_from_slice(&len.to_le_bytes());
+                Ok(())
+            }
+            "set" => self.set(&t[1..]),
+            "if" | "elseif" => {
+                if head == "elseif" {
+                    self.close_branch()?;
+                }
+                let expr = self.expression(&t[1..])?;
+                let mut p = vec![0, 0];
+                push_u16(&mut p, len16(expr.len())?);
+                p.extend(expr);
+                let jump_at = self.out.code.len() + 4;
+                self.emit(if head == "if" { 0x16 } else { 0x18 }, &p)?;
+                self.ifs.push(IfFrame {
+                    jump_at,
+                    stmt: self.stmts - 1,
+                });
+                Ok(())
+            }
+            "else" => {
+                self.close_branch()?;
+                let jump_at = self.out.code.len() + 4;
+                self.emit(0x17, &[0, 0])?;
+                self.ifs.push(IfFrame {
+                    jump_at,
+                    stmt: self.stmts - 1,
+                });
+                Ok(())
+            }
+            "endif" => {
+                self.close_branch()?;
+                self.emit(0x19, &[])
+            }
+            "return" => self.emit(0x1E, &[]),
+            _ => self.command_statement(t),
+        }
+    }
+
+    /// Patch the jump count of the innermost open if/elseif/else branch.
+    fn close_branch(&mut self) -> R<()> {
+        // the GECK compiles unbalanced branches: with nothing open there is nothing to patch
+        let Some(f) = self.ifs.pop() else {
+            return Ok(());
+        };
+        let jump = len16(self.stmts - f.stmt - 1)?;
+        self.out.code[f.jump_at..f.jump_at + 2].copy_from_slice(&jump.to_le_bytes());
+        Ok(())
+    }
+
+    fn begin(&mut self, t: &[Tok]) -> R<()> {
+        let name = t
+            .first()
+            .and_then(Tok::ident)
+            .ok_or("Begin needs a block type")?;
+        let block = self
+            .env
+            .block(name)
+            .ok_or_else(|| format!("unknown block type {name}"))?
+            .clone();
+        let mut p = Vec::new();
+        push_u16(
+            &mut p,
+            u16::try_from(block.opcode).map_err(|e| e.to_string())?,
+        );
+        p.extend_from_slice(&[0; 4]); // block length, patched at End
+        p.extend(self.arguments(&block, &t[1..])?);
+        // statement header (4 bytes) + event code (2) = where the length field starts
+        let field = self.out.code.len() + 4 + 2;
+        self.emit(0x10, &p)?;
+        self.blocks.push((field, self.out.code.len()));
+        Ok(())
+    }
+
+    fn set(&mut self, t: &[Tok]) -> R<()> {
+        let to = t
+            .iter()
+            .position(|x| matches!(x, Tok::Ident(s) if s.eq_ignore_ascii_case("to")))
+            .ok_or("set without to")?;
+        let mut p = self.target(&t[..to])?;
+        let expr = self.expression(&t[to + 1..])?;
+        push_u16(&mut p, len16(expr.len())?);
+        p.extend(expr);
+        self.emit(0x15, &p)
+    }
+
+    /// The variable a `set` writes: `var`, or `Quest.var` / `ref.var`.
+    fn target(&mut self, t: &[Tok]) -> R<Vec<u8>> {
+        match t {
+            [Tok::Ident(v)] => {
+                if let Some(var) = self.var(v) {
+                    let mut p = vec![var.kind.code()];
+                    push_u16(&mut p, len16(var.index as usize)?);
+                    return Ok(p);
+                }
+                match self.env.form(v) {
+                    Some(f) if f.kind == FormKind::Global => {
+                        let mut p = vec![b'G'];
+                        let r = self.reference(RefEntry::Form(f.form_id))?;
+                        push_u16(&mut p, r);
+                        Ok(p)
+                    }
+                    _ => Err(format!("unknown variable {v}")),
+                }
+            }
+            [Tok::Ident(obj), dot, Tok::Ident(v)] if dot.is_op(".") => self.remote_var(obj, v),
+            _ => Err("cannot set this".into()),
+        }
+    }
+
+    /// `r` + reference index + variable code + index, for `obj.var`.
+    fn remote_var(&mut self, obj: &str, var: &str) -> R<Vec<u8>> {
+        let form = self
+            .env
+            .form(obj)
+            .ok_or_else(|| format!("unknown object {obj}"))?;
+        let vars = self
+            .env
+            .script_vars(form.form_id)
+            .ok_or_else(|| format!("{obj} has no script"))?;
+        let v = vars
+            .iter()
+            .find(|v| v.name.eq_ignore_ascii_case(var))
+            .ok_or_else(|| format!("{obj} has no variable {var}"))?;
+        let r = self.reference(RefEntry::Form(form.form_id))?;
+        let mut p = vec![b'r'];
+        push_u16(&mut p, r);
+        p.push(v.kind.code());
+        push_u16(&mut p, len16(v.index as usize)?);
+        Ok(p)
+    }
+
+    fn command_statement(&mut self, t: &[Tok]) -> R<()> {
+        let (prefix, rest) = self.ref_prefix(t)?;
+        let name = rest
+            .first()
+            .and_then(Tok::ident)
+            .ok_or("expected a command")?;
+        let cmd = self
+            .env
+            .command(name)
+            .ok_or_else(|| format!("unknown command {name}"))?
+            .clone();
+        let args = self.arguments(&cmd, &rest[1..])?;
+        if let Some(r) = prefix {
+            push_u16(&mut self.out.code, 0x1C);
+            push_u16(&mut self.out.code, r);
+        }
+        self.emit(u16::try_from(cmd.opcode).map_err(|e| e.to_string())?, &args)
+    }
+
+    /// `obj.` in front of a command: the reference index of `obj`.
+    fn ref_prefix<'t>(&mut self, t: &'t [Tok]) -> R<(Option<u16>, &'t [Tok])> {
+        if let [Tok::Ident(obj), dot, rest @ ..] = t {
+            if dot.is_op(".") {
+                return Ok((Some(self.ref_for(obj)?), rest));
+            }
+        }
+        Ok((None, t))
+    }
+
+    /// Encode a command's (or block's) arguments: count + each argument, or nothing when the
+    /// command takes no parameters at all.
+    fn arguments(&mut self, cmd: &Command, t: &[Tok]) -> R<Vec<u8>> {
+        let args = split_args(t)?;
+        match &cmd.parse {
+            ParseKind::Vanilla => {}
+            ParseKind::Special(s) if s == "ShowMessage" || s == "ShowWarning" => {
+                return self.message_arguments(cmd, &args);
+            }
+            _ => {
+                return Err(format!(
+                    "{} uses a compiler geckcmp does not support yet",
+                    cmd.name
+                ))
+            }
+        }
+        if cmd.params.is_empty() {
+            // the GECK ignores arguments to commands that take none
+            return Ok(Vec::new());
+        }
+        if args.len() > cmd.params.len() {
+            return Err(format!("too many arguments for {}", cmd.name));
+        }
+        let mut p = Vec::new();
+        push_u16(&mut p, len16(args.len())?);
+        for (arg, param) in args.iter().zip(&cmd.params) {
+            p.extend(self.argument(param.type_id, arg)?);
+        }
+        Ok(p)
+    }
+
+    /// ShowMessage / ShowWarning: the message (a form, or a string for ShowWarning), then the
+    /// format variables (count + each), then an optional number (u32, 0 when absent).
+    fn message_arguments(&mut self, cmd: &Command, args: &[Vec<Tok>]) -> R<Vec<u8>> {
+        let (first, rest) = args
+            .split_first()
+            .ok_or_else(|| format!("{} needs a message", cmd.name))?;
+        let mut p = Vec::new();
+        push_u16(&mut p, 1);
+        p.extend(self.argument(cmd.params.first().map_or(0x00, |p| p.type_id), first)?);
+        let (vars, number) = match rest.last() {
+            Some(last) if matches!(last.as_slice(), [Tok::Num(_)] | [Tok::Op(_), Tok::Num(_)]) => {
+                let text: String = last.iter().map(Tok::text).collect();
+                let n = text.parse::<f64>().map_err(|e| e.to_string())? as u32;
+                (&rest[..rest.len() - 1], n)
+            }
+            _ => (rest, 0),
+        };
+        push_u16(&mut p, len16(vars.len())?);
+        for v in vars {
+            match v.as_slice() {
+                [Tok::Ident(obj), dot, Tok::Ident(var)] if dot.is_op(".") => {
+                    p.extend(self.remote_var(obj, var)?);
+                }
+                [Tok::Ident(name)] => {
+                    if let Some(var) = self.var(name) {
+                        p.push(var.kind.code());
+                        push_u16(&mut p, len16(var.index as usize)?);
+                    } else {
+                        match self.env.form(name) {
+                            Some(f) if f.kind == FormKind::Global => {
+                                p.push(b'G');
+                                let r = self.reference(RefEntry::Form(f.form_id))?;
+                                push_u16(&mut p, r);
+                            }
+                            _ => return Err(format!("unknown variable {name}")),
+                        }
+                    }
+                }
+                _ => return Err(format!("bad format variable in {}", cmd.name)),
+            }
+        }
+        if cmd.name.eq_ignore_ascii_case("ShowMessage") {
+            p.extend_from_slice(&number.to_le_bytes());
+        }
+        Ok(p)
+    }
+
+    fn argument(&mut self, type_id: u32, arg: &[Tok]) -> R<Vec<u8>> {
+        if let [Tok::Ident(obj), dot, Tok::Ident(var)] = arg {
+            if dot.is_op(".") && type_id != 0x00 {
+                return self.remote_var(obj, var);
+            }
+        }
+        let mut p = Vec::new();
+        let text: String = arg.iter().map(Tok::text).collect();
+        match type_id {
+            0x00 => {
+                push_u16(&mut p, len16(text.len())?);
+                p.extend(text.bytes());
+            }
+            0x08 => p.push(
+                text.bytes()
+                    .next()
+                    .ok_or("empty axis")?
+                    .to_ascii_uppercase(),
+            ),
+            0x05 | 0x0A | 0x12 | 0x37 => {
+                let v = self.env.enum_value(type_id, &text).ok_or_else(|| {
+                    format!("unknown value {text} for parameter type {type_id:#x}")
+                })?;
+                push_u16(&mut p, v);
+            }
+            0x01 | 0x17 | 0x02 => {
+                if let Some(v) = self.var(&text) {
+                    p.push(v.kind.code());
+                    push_u16(&mut p, len16(v.index as usize)?);
+                } else if let Ok(x) = text.parse::<f64>() {
+                    if type_id == 0x02 {
+                        p.push(b'z');
+                        p.extend_from_slice(&x.to_le_bytes());
+                    } else {
+                        p.push(b'n');
+                        p.extend_from_slice(&(x as i32).to_le_bytes());
+                    }
+                } else if let Some(f) = self.env.form(&text) {
+                    // a global variable as a number
+                    let r = self.reference(RefEntry::Form(f.form_id))?;
+                    p.push(if f.kind == FormKind::Global {
+                        b'G'
+                    } else {
+                        b'r'
+                    });
+                    push_u16(&mut p, r);
+                } else {
+                    return Err(format!("bad number {text}"));
+                }
+            }
+            _ => {
+                p.push(b'r');
+                let r = self.ref_for(&text)?;
+                push_u16(&mut p, r);
+            }
+        }
+        Ok(p)
+    }
+
+    /// Compile an expression to postfix tokens, each preceded by a space.
+    fn expression(&mut self, t: &[Tok]) -> R<Vec<u8>> {
+        let mut out = Vec::new();
+        let mut pos = 0;
+        self.expr_bp(t, &mut pos, 0, &mut out)?;
+        if pos != t.len() {
+            return Err(format!("unexpected {} in expression", t[pos].text()));
+        }
+        Ok(out)
+    }
+
+    /// Precedence climbing; binary operators are written after both operands.
+    fn expr_bp(&mut self, t: &[Tok], pos: &mut usize, min: u8, out: &mut Vec<u8>) -> R<()> {
+        self.operand(t, pos, out)?;
+        while let Some(Tok::Op(op)) = t.get(*pos) {
+            let prec = match op.as_str() {
+                "||" => 1,
+                "&&" => 2,
+                "==" | "!=" => 3,
+                "<" | ">" | "<=" | ">=" => 4,
+                "+" | "-" => 5,
+                "*" | "/" | "%" => 6,
+                _ => break,
+            };
+            if prec < min {
+                break;
+            }
+            let op = op.clone();
+            *pos += 1;
+            self.expr_bp(t, pos, prec + 1, out)?;
+            out.push(b' ');
+            out.extend(op.bytes());
+        }
+        Ok(())
+    }
+
+    fn operand(&mut self, t: &[Tok], pos: &mut usize, out: &mut Vec<u8>) -> R<()> {
+        let tok = t.get(*pos).ok_or("expression ends early")?.clone();
+        *pos += 1;
+        match &tok {
+            Tok::Op(o) if o == "(" => {
+                self.expr_bp(t, pos, 0, out)?;
+                if !t.get(*pos).is_some_and(|x| x.is_op(")")) {
+                    return Err("missing )".into());
+                }
+                *pos += 1;
+                Ok(())
+            }
+            Tok::Op(o) if o == "-" => {
+                // negative literal keeps its text; otherwise unary minus
+                if let Some(Tok::Num(n)) = t.get(*pos) {
+                    *pos += 1;
+                    out.push(b' ');
+                    out.push(b'-');
+                    out.extend(n.bytes());
+                    Ok(())
+                } else {
+                    self.operand(t, pos, out)?;
+                    out.extend_from_slice(b" ~");
+                    Ok(())
+                }
+            }
+            Tok::Num(n) => {
+                out.push(b' ');
+                out.extend(n.bytes());
+                Ok(())
+            }
+            Tok::Ident(name) => {
+                out.push(b' ');
+                // obj.member
+                if t.get(*pos).is_some_and(|x| x.is_op(".")) {
+                    let member = t
+                        .get(*pos + 1)
+                        .and_then(Tok::ident)
+                        .ok_or("expected a name after .")?
+                        .to_string();
+                    *pos += 2;
+                    if let Some(cmd) = self.env.command(&member).cloned() {
+                        let r = self.ref_for(name)?;
+                        out.push(b'r');
+                        push_u16(out, r);
+                        return self.call(&cmd, t, pos, out);
+                    }
+                    let v = self.remote_var(name, &member)?;
+                    out.extend(v);
+                    return Ok(());
+                }
+                if let Some(v) = self.var(name) {
+                    out.push(v.kind.code());
+                    push_u16(out, len16(v.index as usize)?);
+                    return Ok(());
+                }
+                if let Some(cmd) = self.env.command(name).cloned() {
+                    return self.call(&cmd, t, pos, out);
+                }
+                if let Some(f) = self.env.form(name) {
+                    let r = self.reference(RefEntry::Form(f.form_id))?;
+                    out.push(if f.kind == FormKind::Global {
+                        b'G'
+                    } else {
+                        b'Z'
+                    });
+                    push_u16(out, r);
+                    return Ok(());
+                }
+                Err(format!("unknown name {name}"))
+            }
+            other => Err(format!("unexpected {} in expression", other.text())),
+        }
+    }
+
+    /// A function call inside an expression: `X` + opcode + argument length + arguments.
+    /// Arguments are taken greedily, one token each, up to the command's parameter count.
+    fn call(&mut self, cmd: &Command, t: &[Tok], pos: &mut usize, out: &mut Vec<u8>) -> R<()> {
+        let mut args: Vec<&[Tok]> = Vec::new();
+        while args.len() < cmd.params.len() {
+            match t.get(*pos) {
+                Some(Tok::Ident(_)) | Some(Tok::Num(_)) | Some(Tok::Str(_)) => {
+                    args.push(&t[*pos..*pos + 1]);
+                    *pos += 1;
+                }
+                _ => break,
+            }
+        }
+        let flat: Vec<Tok> = args
+            .iter()
+            .enumerate()
+            .flat_map(|(i, a)| {
+                let mut v = a.to_vec();
+                if i + 1 < args.len() {
+                    v.push(Tok::Op(",".into()));
+                }
+                v
+            })
+            .collect();
+        let a = self.arguments(cmd, &flat)?;
+        out.push(b'X');
+        push_u16(out, u16::try_from(cmd.opcode).map_err(|e| e.to_string())?);
+        push_u16(out, len16(a.len())?);
+        out.extend(a);
+        Ok(())
+    }
+}
+
+fn name_of(t: &[Tok]) -> R<&str> {
+    t.get(1)
+        .and_then(Tok::ident)
+        .ok_or_else(|| "expected a variable name".into())
+}
+
+/// Split argument tokens on commas and spaces; `-` before a number joins it.
+fn split_args(t: &[Tok]) -> R<Vec<Vec<Tok>>> {
+    let mut args = Vec::new();
+    let mut i = 0;
+    while i < t.len() {
+        match &t[i] {
+            Tok::Op(o) if o == "," => i += 1,
+            Tok::Op(o) if o == "-" && matches!(t.get(i + 1), Some(Tok::Num(_))) => {
+                args.push(vec![t[i].clone(), t[i + 1].clone()]);
+                i += 2;
+            }
+            Tok::Op(o)
+                if o == "." && !args.is_empty() && matches!(t.get(i + 1), Some(Tok::Ident(_))) =>
+            {
+                let last: &mut Vec<Tok> = args.last_mut().unwrap();
+                last.push(t[i].clone());
+                last.push(t[i + 1].clone());
+                i += 2;
+            }
+            Tok::Op(o) => return Err(format!("unexpected {o} in arguments")),
+            tok => {
+                args.push(vec![tok.clone()]);
+                i += 1;
+            }
+        }
+    }
+    Ok(args)
+}

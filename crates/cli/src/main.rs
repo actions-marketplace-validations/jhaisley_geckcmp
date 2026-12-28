@@ -29,7 +29,25 @@ enum Command {
     /// Compile every script in a plugin and write the results into it.
     Compile,
     /// Compile every script in a plugin and compare with its GECK-compiled bytecode.
-    Verify,
+    Verify {
+        /// The plugin (or master) whose scripts to check.
+        plugin: PathBuf,
+        /// Folders to look for masters in (besides the plugin's own folder).
+        #[arg(
+            long,
+            default_value = r"C:\Program Files (x86)\Steam\steamapps\common\Fallout New Vegas\Data"
+        )]
+        data: Vec<PathBuf>,
+        /// Command tables (all.json from `extract --live`, else vanilla.json).
+        #[arg(long)]
+        tables: Option<PathBuf>,
+        /// How many examples to print per failure kind.
+        #[arg(long, default_value_t = 5)]
+        show: usize,
+        /// Only check scripts whose EditorID contains this text.
+        #[arg(long)]
+        only: Option<String>,
+    },
 }
 
 fn main() -> Result<()> {
@@ -55,7 +73,14 @@ fn main() -> Result<()> {
             }
             Ok(())
         }
-        Command::Compile | Command::Verify => anyhow::bail!("not implemented yet"),
+        Command::Verify {
+            plugin,
+            data,
+            tables,
+            show,
+            only,
+        } => verify(&plugin, &data, tables, show, only.as_deref()),
+        Command::Compile => anyhow::bail!("not implemented yet"),
     }
 }
 
@@ -82,6 +107,7 @@ fn extract_live(vanilla: &geckcmp_tables::Tables, out: &std::path::Path) -> Resu
         script,
         blocks,
         blocks_va: vanilla.blocks_va,
+        enums: vanilla.enums.clone(),
     };
     tables.classify_parsers();
     let path = out.join("all.json");
@@ -107,4 +133,94 @@ fn extract_live(vanilla: &geckcmp_tables::Tables, out: &std::path::Path) -> Resu
 #[cfg(not(windows))]
 fn extract_live(_: &geckcmp_tables::Tables, _: &std::path::Path) -> Result<()> {
     anyhow::bail!("--live needs Windows")
+}
+
+fn load_tables(path: Option<PathBuf>) -> Result<geckcmp_tables::Tables> {
+    let path = path.unwrap_or_else(|| {
+        let all = PathBuf::from("local/tables/all.json");
+        if all.is_file() {
+            all
+        } else {
+            PathBuf::from("local/tables/vanilla.json")
+        }
+    });
+    let mut tables = geckcmp_tables::Tables::load(&path)?;
+    let vanilla = PathBuf::from("local/tables/vanilla.json");
+    if tables.enums.is_empty() && vanilla.is_file() && path != vanilla {
+        tables.enums = geckcmp_tables::Tables::load(vanilla)?.enums;
+    }
+    Ok(tables)
+}
+
+fn verify(
+    plugin: &std::path::Path,
+    data: &[PathBuf],
+    tables: Option<PathBuf>,
+    show: usize,
+    only: Option<&str>,
+) -> Result<()> {
+    use geckcmp_compiler::verify::{verify_record, Outcome};
+    use std::collections::BTreeMap;
+    let tables = load_tables(tables)?;
+    let lo = geckcmp_esp::loadorder::LoadOrder::load(plugin, data)?;
+    let env = geckcmp_compiler::env::Project::new(&tables, &lo);
+    let target = lo.files.len() - 1;
+    let to_target = |raw: u32| lo.to_target(target, raw);
+    let mut total = 0;
+    let mut matched = 0;
+    let mut errors: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut mismatches: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut scripts = Vec::new();
+    lo.target().for_each_record(&mut |r| {
+        if &r.sig == b"SCPT" {
+            scripts.push(r);
+        }
+    });
+    for rec in scripts {
+        let Some(rep) = verify_record(rec, &env, &to_target) else {
+            continue;
+        };
+        if only.is_some_and(|o| !rep.editor_id.to_lowercase().contains(&o.to_lowercase())) {
+            continue;
+        }
+        total += 1;
+        match rep.outcome {
+            Outcome::Match => matched += 1,
+            Outcome::CompileError(e) => {
+                // group by the message without its line number and names
+                let key = e
+                    .split_once(": ")
+                    .map_or(e.as_str(), |(_, m)| m)
+                    .split_whitespace()
+                    .take(3)
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                errors
+                    .entry(key)
+                    .or_default()
+                    .push(format!("{} {:08X}: {e}", rep.editor_id, rep.form_id));
+            }
+            Outcome::Mismatch { what, detail } => mismatches
+                .entry(what)
+                .or_default()
+                .push(format!("{} {:08X}: {detail}", rep.editor_id, rep.form_id)),
+        }
+    }
+    let mut groups: Vec<(&String, &Vec<String>, &str)> = errors
+        .iter()
+        .map(|(k, v)| (k, v, "compile error"))
+        .chain(mismatches.iter().map(|(k, v)| (k, v, "mismatch")))
+        .collect();
+    groups.sort_by_key(|g| std::cmp::Reverse(g.1.len()));
+    for (k, v, kind) in groups {
+        println!("== {kind}: {k} ({})", v.len());
+        for line in v.iter().take(show) {
+            println!("   {line}");
+        }
+    }
+    println!(
+        "{matched}/{total} scripts identical ({:.1}%)",
+        100.0 * matched as f64 / total.max(1) as f64
+    );
+    Ok(())
 }

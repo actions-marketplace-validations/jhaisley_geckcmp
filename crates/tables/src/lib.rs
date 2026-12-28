@@ -100,6 +100,9 @@ pub struct Tables {
     /// Address of the block table in Geck.exe.
     #[serde(default)]
     pub blocks_va: u32,
+    /// Named values per parameter type (actor values, animation groups...), by index.
+    #[serde(default)]
+    pub enums: std::collections::BTreeMap<u32, Vec<String>>,
 }
 
 impl Tables {
@@ -239,7 +242,143 @@ pub fn extract_geck(path: impl AsRef<Path>) -> Result<Tables> {
         script,
         blocks,
         blocks_va,
+        enums: Default::default(),
     };
+    tables.enums = extract_enums(&pe)?;
     tables.classify_parsers();
     Ok(tables)
+}
+
+/// Parameter types whose arguments are names stored as an index, with a few known entries used
+/// to find each name table in Geck.exe: (index, name).
+const ENUM_SEEDS: &[(u32, &str, &[(usize, &str)])] = &[
+    (
+        0x05,
+        "actor value",
+        &[(0, "Aggression"), (5, "Strength"), (40, "Science")],
+    ),
+    (0x0A, "animation group", &[(4, "Backward"), (6, "Right")]),
+    (
+        0x37,
+        "critical stage",
+        &[(2, "GooEnd"), (3, "DisintegrateStart")],
+    ),
+];
+
+fn extract_enums(pe: &pe::Pe) -> Result<std::collections::BTreeMap<u32, Vec<String>>> {
+    let mut out = std::collections::BTreeMap::new();
+    for (type_id, what, seeds) in ENUM_SEEDS {
+        let names = find_name_table(pe, seeds)
+            .or_else(|| find_init_calls(pe, seeds))
+            .with_context(|| format!("no {what} name table found in Geck.exe"))?;
+        out.insert(*type_id, names);
+    }
+    // the sex parameter has two fixed values
+    out.insert(0x12, vec!["Male".to_string(), "Female".to_string()]);
+    Ok(out)
+}
+
+/// Find an array of name pointers (any stride up to 0x40 bytes) holding all `seeds` at their
+/// indices, and read it from index 0 until the pointers stop being names.
+fn find_name_table(pe: &pe::Pe, seeds: &[(usize, &str)]) -> Option<Vec<String>> {
+    let (first_idx, first) = seeds[0];
+    let mut needle = vec![0u8];
+    needle.extend(first.as_bytes());
+    needle.push(0);
+    let mut from = 0;
+    while let Some(rel) = pe.bytes[from..]
+        .windows(needle.len())
+        .position(|w| w == needle)
+    {
+        let str_off = from + rel + 1;
+        from = str_off;
+        let Some(str_va) = pe.va_of(str_off) else {
+            continue;
+        };
+        let ptr = str_va.to_le_bytes();
+        let mut pfrom = 0;
+        while let Some(prel) = pe.bytes[pfrom..].windows(4).position(|w| w == ptr) {
+            let pp = pfrom + prel;
+            pfrom = pp + 1;
+            for stride in (4..=0x40).step_by(4) {
+                let Some(base) = pp.checked_sub(first_idx * stride) else {
+                    continue;
+                };
+                let name_at = |i: usize| {
+                    let o = base + i * stride;
+                    let va = u32::from_le_bytes(pe.bytes.get(o..o + 4)?.try_into().ok()?);
+                    pe.cstr(va)
+                };
+                if seeds
+                    .iter()
+                    .all(|(i, n)| name_at(*i).is_some_and(|s| s.eq_ignore_ascii_case(n)))
+                {
+                    let mut names = Vec::new();
+                    // names are single words; anything else is past the end of the table
+                    while let Some(n) = name_at(names.len()).filter(|n| !n.contains(' ')) {
+                        if names.len() >= 1024 {
+                            break;
+                        }
+                        names.push(n);
+                    }
+                    return Some(names);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Find names registered in code as `push <name>; push <index>; call <init>` (how the editor
+/// sets up actor values), using the seeds to identify the init function, and collect every
+/// call to it into an index -> name table.
+fn find_init_calls(pe: &pe::Pe, seeds: &[(usize, &str)]) -> Option<Vec<String>> {
+    let b = &pe.bytes;
+    // decode `68 imm32` (push name), then `6A imm8` or `68 imm32` (push index), then `E8 rel32`
+    let at = |o: usize| -> Option<(String, usize, u32)> {
+        if *b.get(o)? != 0x68 {
+            return None;
+        }
+        let name = pe.cstr(u32::from_le_bytes(b.get(o + 1..o + 5)?.try_into().ok()?))?;
+        let (index, call) = match *b.get(o + 5)? {
+            0x6A => (*b.get(o + 6)? as usize, o + 7),
+            0x68 => (
+                u32::from_le_bytes(b.get(o + 6..o + 10)?.try_into().ok()?) as usize,
+                o + 10,
+            ),
+            _ => return None,
+        };
+        if *b.get(call)? != 0xE8 {
+            return None;
+        }
+        let rel = i32::from_le_bytes(b.get(call + 1..call + 5)?.try_into().ok()?);
+        let target = (pe.va_of(call)? as i64 + 5 + rel as i64) as u32;
+        Some((name, index, target))
+    };
+    // the init function: the call target after the first seed's push, with the seed's index
+    let (first_idx, first) = seeds[0];
+    let target = (0..b.len()).find_map(|o| match at(o) {
+        Some((n, i, t)) if i == first_idx && n.eq_ignore_ascii_case(first) => Some(t),
+        _ => None,
+    })?;
+    let mut by_index = std::collections::BTreeMap::new();
+    for o in 0..b.len() {
+        if let Some((n, i, t)) = at(o) {
+            if t == target && i < 1024 {
+                by_index.entry(i).or_insert(n);
+            }
+        }
+    }
+    if !seeds
+        .iter()
+        .all(|(i, n)| by_index.get(i).is_some_and(|s| s.eq_ignore_ascii_case(n)))
+    {
+        return None;
+    }
+    let len = by_index.keys().max()? + 1;
+    Some(
+        (0..len)
+            .map(|i| by_index.get(&i).cloned().unwrap_or_default())
+            .collect(),
+    )
 }

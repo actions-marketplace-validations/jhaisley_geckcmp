@@ -1,0 +1,155 @@
+//! Compare geckcmp's output with the GECK's for every compiled script in a plugin.
+
+use crate::env::{record_vars, Env};
+use crate::{compile, Prior, RefEntry};
+use geckcmp_esp::Record;
+
+#[derive(Debug)]
+pub enum Outcome {
+    Match,
+    /// Our compiler rejected the source.
+    CompileError(String),
+    /// Compiled, but some part differs; `what` names the first differing part.
+    Mismatch {
+        what: String,
+        detail: String,
+    },
+}
+
+#[derive(Debug)]
+pub struct Report {
+    pub editor_id: String,
+    pub form_id: u32,
+    pub outcome: Outcome,
+}
+
+fn u32le(b: &[u8], at: usize) -> u32 {
+    b.get(at..at + 4)
+        .map(|s| u32::from_le_bytes(s.try_into().unwrap()))
+        .unwrap_or(0)
+}
+
+fn first_diff(a: &[u8], b: &[u8]) -> String {
+    let i = a
+        .iter()
+        .zip(b)
+        .position(|(x, y)| x != y)
+        .unwrap_or(a.len().min(b.len()));
+    let lo = i.saturating_sub(8);
+    let show = |v: &[u8]| {
+        v[lo.min(v.len())..(i + 12).min(v.len())]
+            .iter()
+            .map(|x| format!("{x:02x}"))
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    format!(
+        "at byte {i} (len {} vs {}): ours [{}] geck [{}]",
+        a.len(),
+        b.len(),
+        show(a),
+        show(b)
+    )
+}
+
+/// Verify one script record. `to_target` maps the record's SCRO FormIDs to the load order's
+/// index space (identity when verifying the load order's target file itself).
+pub fn verify_record(
+    rec: &Record,
+    env: &dyn Env,
+    to_target: &dyn Fn(u32) -> u32,
+) -> Option<Report> {
+    let subs = rec.subrecords().ok()?;
+    let get = |sig: &[u8; 4]| subs.iter().find(|s| &s.sig == sig).map(|s| s.data.clone());
+    let source = get(b"SCTX")?;
+    let editor_id = subs
+        .iter()
+        .find(|s| &s.sig == b"EDID")
+        .map(|s| s.zstring())
+        .unwrap_or_default();
+    let schr = get(b"SCHR").unwrap_or_default();
+    let scda = get(b"SCDA").unwrap_or_default();
+    let vars = record_vars(rec).unwrap_or_default();
+    let geck_refs: Vec<RefEntry> = subs
+        .iter()
+        .filter_map(|s| match &s.sig {
+            b"SCRO" => Some(RefEntry::Form(to_target(u32le(&s.data, 0)))),
+            b"SCRV" => Some(RefEntry::Var(u32le(&s.data, 0))),
+            _ => None,
+        })
+        .collect();
+    let prior = Prior {
+        vars: vars.iter().map(|v| (v.name.clone(), v.index)).collect(),
+        last_index: u32le(&schr, 12),
+        refs: geck_refs.clone(),
+    };
+    let text: String = source.iter().map(|&b| b as char).collect();
+    let report = |outcome| {
+        Some(Report {
+            editor_id: editor_id.clone(),
+            form_id: rec.form_id,
+            outcome,
+        })
+    };
+    let out = match compile(&text, env, &prior) {
+        Ok(o) => o,
+        Err(e) => return report(Outcome::CompileError(e.to_string())),
+    };
+    if out.code != scda {
+        let refs_note = if out.refs != geck_refs {
+            format!("; refs ours {:x?} geck {:x?}", out.refs, geck_refs)
+        } else {
+            String::new()
+        };
+        return report(Outcome::Mismatch {
+            what: if out.refs != geck_refs && out.code.len() == scda.len() {
+                "bytecode (reference order)".into()
+            } else {
+                "bytecode".into()
+            },
+            detail: first_diff(&out.code, &scda) + &refs_note,
+        });
+    }
+    let ours: Vec<(u32, String, bool)> = out
+        .vars
+        .iter()
+        .map(|v| {
+            (
+                v.index,
+                v.name.to_lowercase(),
+                v.kind == crate::VarKind::Int,
+            )
+        })
+        .collect();
+    let geck: Vec<(u32, String, bool)> = vars
+        .iter()
+        .map(|v| {
+            (
+                v.index,
+                v.name.to_lowercase(),
+                v.kind == crate::VarKind::Int,
+            )
+        })
+        .collect();
+    if ours != geck {
+        return report(Outcome::Mismatch {
+            what: "variables".into(),
+            detail: format!("ours {ours:?} geck {geck:?}"),
+        });
+    }
+    if out.refs != geck_refs {
+        return report(Outcome::Mismatch {
+            what: "references".into(),
+            detail: format!("ours {:x?} geck {:x?}", out.refs, geck_refs),
+        });
+    }
+    let header = (out.refs.len() as u32, out.code.len() as u32, out.last_index);
+    let geck_header = (u32le(&schr, 4), u32le(&schr, 8), u32le(&schr, 12));
+    if header != geck_header {
+        return report(Outcome::Mismatch {
+            what: "header".into(),
+            detail: format!("(refs, size, last var) ours {header:?} geck {geck_header:?}"),
+        });
+    }
+    report(Outcome::Match)
+}
