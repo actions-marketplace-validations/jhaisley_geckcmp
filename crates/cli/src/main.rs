@@ -40,8 +40,9 @@ fn main() -> Result<()> {
             let path = out.join("vanilla.json");
             tables.save(&path)?;
             println!(
-                "{}: {} console commands, {} script commands (opcodes {:#06X}..={:#06X}), default parser {:#010X} -> {}",
+                "{}: {} block types, {} console commands, {} script commands (opcodes {:#06X}..={:#06X}), default parser {:#010X} -> {}",
                 tables.source,
+                tables.blocks.len(),
                 tables.console.len(),
                 tables.script.len(),
                 tables.script.first().map_or(0, |c| c.opcode),
@@ -61,6 +62,11 @@ fn main() -> Result<()> {
 #[cfg(windows)]
 fn extract_live(vanilla: &geckcmp_tables::Tables, out: &std::path::Path) -> Result<()> {
     let script = geckcmp_tables::live::extract_running("GECK.exe")?;
+    let blocks = geckcmp_tables::live::extract_running_blocks(
+        "GECK.exe",
+        vanilla.blocks_va,
+        vanilla.blocks.len(),
+    )?;
     // the live vanilla entries must agree with Geck.exe on disk
     let mismatches = vanilla
         .script
@@ -74,12 +80,22 @@ fn extract_live(vanilla: &geckcmp_tables::Tables, out: &std::path::Path) -> Resu
         default_parse_va: vanilla.default_parse_va,
         console: vanilla.console.clone(),
         script,
+        blocks,
+        blocks_va: vanilla.blocks_va,
     };
     tables.classify_parsers();
     let path = out.join("all.json");
     tables.save(&path)?;
     println!(
-        "live: {} entries ({named} named, opcodes {:#06X}..={:#06X}); vanilla mismatches vs Geck.exe: {mismatches} -> {}",
+        "live: {} block types ({}), {} entries ({named} named, opcodes {:#06X}..={:#06X}); vanilla mismatches vs Geck.exe: {mismatches} -> {}",
+        tables.blocks.len(),
+        tables
+            .blocks
+            .iter()
+            .filter(|b| !vanilla.blocks.iter().any(|v| v.name == b.name))
+            .map(|b| format!("{:#04X} {}", b.opcode, b.name))
+            .collect::<Vec<_>>()
+            .join(", "),
         tables.script.len(),
         tables.script.first().map_or(0, |c| c.opcode),
         tables.script.last().map_or(0, |c| c.opcode),

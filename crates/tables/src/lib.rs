@@ -94,6 +94,12 @@ pub struct Tables {
     pub default_parse_va: u32,
     pub console: Vec<Command>,
     pub script: Vec<Command>,
+    /// Begin block types (opcode = event code).
+    #[serde(default)]
+    pub blocks: Vec<Command>,
+    /// Address of the block table in Geck.exe.
+    #[serde(default)]
+    pub blocks_va: u32,
 }
 
 impl Tables {
@@ -164,12 +170,21 @@ fn read_entry(pe: &pe::Pe, o: usize) -> Option<Command> {
 
 /// Find a run of consecutive command entries starting at `first_opcode`, scanning the file.
 fn find_table(pe: &pe::Pe, first_opcode: u32) -> Result<Vec<Command>> {
+    Ok(find_table_at(pe, first_opcode)?.0)
+}
+
+/// Like `find_table`, also returning the file offset of the first entry.
+fn find_table_at(pe: &pe::Pe, first_opcode: u32) -> Result<(Vec<Command>, usize)> {
     let needle = first_opcode.to_le_bytes();
     let mut best: Vec<Command> = Vec::new();
+    let mut best_at = 0;
     let mut at = 8;
     while let Some(rel) = pe.bytes[at..].windows(4).position(|w| w == needle) {
         let hit = at + rel;
-        at = hit + 4;
+        at = hit + 1;
+        if hit % 4 != 0 {
+            continue;
+        }
         let start = hit - 8; // opcode sits at +0x08 of an entry
         let mut table = Vec::new();
         let mut o = start;
@@ -182,12 +197,13 @@ fn find_table(pe: &pe::Pe, first_opcode: u32) -> Result<Vec<Command>> {
         }
         if table.len() > best.len() {
             best = table;
+            best_at = start;
         }
     }
     if best.len() < 16 {
         bail!("no command table starting at opcode {first_opcode:#06X} found");
     }
-    Ok(best)
+    Ok((best, best_at))
 }
 
 /// Extract the vanilla console (0x0100+) and script (0x1000+) command tables from Geck.exe.
@@ -198,6 +214,11 @@ pub fn extract_geck(path: impl AsRef<Path>) -> Result<Tables> {
     let pe = pe::Pe::parse(bytes)?;
     let console = find_table(&pe, 0x0100)?;
     let script = find_table(&pe, 0x1000)?;
+    // the Begin block types share the entry layout, with opcodes 0x00.. (GameMode first)
+    let (blocks, blocks_at) = find_table_at(&pe, 0x0000)?;
+    let blocks_va = pe
+        .va_of(blocks_at)
+        .context("block table outside any section")?;
     // the default compile handler is the most common one in the script table
     let mut counts = std::collections::HashMap::new();
     for c in &script {
@@ -216,6 +237,8 @@ pub fn extract_geck(path: impl AsRef<Path>) -> Result<Tables> {
         default_parse_va,
         console,
         script,
+        blocks,
+        blocks_va,
     };
     tables.classify_parsers();
     Ok(tables)

@@ -142,6 +142,23 @@ fn read_entry(p: &Process, addr: u32) -> Option<Command> {
     })
 }
 
+/// Read the Begin block table (`count` entries at `va`, the same address as in Geck.exe on disk:
+/// the old executable has no ASLR, and xNVSE edits its entries in place) from a running GECK.
+pub fn extract_running_blocks(exe: &str, va: u32, count: usize) -> Result<Vec<Command>> {
+    let pid = find_pid(exe)?;
+    let handle = unsafe { OpenProcess(PROCESS_VM_READ | PROCESS_QUERY_INFORMATION, 0, pid) };
+    if handle.is_null() {
+        bail!("cannot open {exe} (pid {pid}) for reading");
+    }
+    let p = Process(handle);
+    (0..count)
+        .map(|i| {
+            read_entry(&p, va + (i * 0x28) as u32)
+                .with_context(|| format!("unreadable block entry {i} in {exe}"))
+        })
+        .collect()
+}
+
 /// Read the full script command table (opcode 0x1000 and up) from a running GECK.
 pub fn extract_running(exe: &str) -> Result<Vec<Command>> {
     let pid = find_pid(exe)?;
