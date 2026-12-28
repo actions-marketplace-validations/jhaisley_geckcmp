@@ -5,8 +5,8 @@ bytecode, variables, references and header the plugin holds (see
 [known-differences.md](known-differences.md) for how matching works). Mods compiled by the GECK
 with xNVSE are a real-world test of the xNVSE syntax beyond the vanilla masters.
 
-**Mods tested:** 35 plugins with scripts, on 2026-12-28 with geckcmp 058739d. 5,646 of 5,713
-scripts identical (98.8%).
+**Mods tested:** 35 plugins with scripts, on 2026-12-28 with geckcmp 640b023. 5,649 of 5,713
+scripts identical (98.9%).
 
 | Mod (folder) | Plugin | Identical | Main reasons for the rest |
 |---|---|---|---|
@@ -22,7 +22,7 @@ scripts identical (98.8%).
 | Climate Control - 3D Rain | CC - 3D Rain.esp | 1 / 1 |  |
 | Climate Control - Rain | CC - Rain.esp | 2 / 2 |  |
 | DYNAVISION 3 | DYNAVISION 3.esm | 22 / 23 | unknown object (1) |
-| Enhanced Movement | Enhanced Movement.esp | 36 / 39 | bytecode differs (2); `$` after let (1) |
+| Enhanced Movement | Enhanced Movement.esp | 38 / 39 | `$` after let (1) |
 | Essential DLC Enhancements Merged | DLC Enhancements.esp | 18 / 19 | unknown object (1) |
 | Fixed ESMs | DeadMoney.esm | 346 / 347 | unknown object (1) |
 | Fixed ESMs | FalloutNV.esm | 2580 / 2581 | reads a variable its target no longer has (1) |
@@ -33,7 +33,7 @@ scripts identical (98.8%).
 | Goodies | ExtraGoodies.esp | 53 / 53 |  |
 | Goodies | Goodies.esp | 88 / 109 | bytecode differs (17); reads a variable its target no longer has (1); missing ) (1); `2` in expression (1) |
 | JIP Companions Command and Control | JIP Companions Command & Control.esp | 18 / 20 | unknown command (1); bytecode differs (1) |
-| Just Assorted Mods | JustAssortedMods.esp | 43 / 52 | bytecode differs (5); `Let` not supported (1); `$` after let (1); `.` after let (1) |
+| Just Assorted Mods | JustAssortedMods.esp | 44 / 52 | bytecode differs (4); `Let` not supported (1); `$` after let (1); `.` after let (1) |
 | ML Utilities Checker | ML Utilities Checker.esm | 1 / 1 |  |
 | Return to Sierra Madre | return_deadmoney.esp | 1 / 1 |  |
 | Speculatores Augusti | SpeculatoresAugusti.esp | 35 / 35 |  |
@@ -98,6 +98,8 @@ from the Steam masters in known-differences.md.
   and `0b100` as numbers in xNVSE expressions.
 - A variable's letter in vanilla code (`f` or `s`) follows its stored type byte: `s` for
   string variables and newer declarations as well as integers.
+- An arrow function's body is a whole expression, an assignment included
+  (`({} => EMSprint.iSprintJumping = 1)`).
 - Typed parameters in a function header (`Begin Function {ref rActor, int iCount}`) declare
   the ones not declared yet.
 - FormIDs written in hex: bare with 6 to 8 digits (`... 0010AF14`), or quoted with any number
