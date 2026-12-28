@@ -5,8 +5,8 @@ bytecode, variables, references and header the plugin holds (see
 [known-differences.md](known-differences.md) for how matching works). Mods compiled by the GECK
 with xNVSE are a real-world test of the xNVSE syntax beyond the vanilla masters.
 
-**Mods tested:** 35 plugins with scripts, on 2026-12-28 with geckcmp 4d9f11d. 5,577 of 5,713
-scripts identical (97.6%).
+**Mods tested:** 35 plugins with scripts, on 2026-12-28 with geckcmp a12bbd3. 5,602 of 5,713
+scripts identical (98.1%).
 
 | Mod (folder) | Plugin | Identical | Main reasons for the rest |
 |---|---|---|---|
@@ -15,14 +15,14 @@ scripts identical (97.6%).
 | Bad Touch NVSE | Bad Touch.esm | 3 / 4 | unknown name (1) |
 | Beam Rifle Sniper Orange | Beam Rifle Sniper.esp | 1 / 1 |  |
 | Better Brotherhood | Better Brotherhood.esm | 17 / 19 | bytecode differs (2) |
-| Better Character Creation | Better Character Creation.esm | 3 / 4 | bytecode differs (1) |
+| Better Character Creation | Better Character Creation.esm | 4 / 4 |  |
 | Cheat Terminal | FalloutNVCheatTerminal.esp | 7 / 7 |  |
 | Christine Follower | ChristineFollower.esp | 4 / 5 | unknown object (1) |
 | ChristineSniperStart | ChristineSniperStart.esp | 1 / 1 |  |
 | Climate Control - 3D Rain | CC - 3D Rain.esp | 1 / 1 |  |
 | Climate Control - Rain | CC - Rain.esp | 2 / 2 |  |
 | DYNAVISION 3 | DYNAVISION 3.esm | 21 / 23 | `.` in expression (1); unknown object (1) |
-| Enhanced Movement | Enhanced Movement.esp | 27 / 39 | bytecode differs (6); `.` in expression (4); `$` after let (1); `$` in arguments (1) |
+| Enhanced Movement | Enhanced Movement.esp | 31 / 39 | `.` in expression (4); bytecode differs (2); `$` after let (1); `$` in arguments (1) |
 | Essential DLC Enhancements Merged | DLC Enhancements.esp | 17 / 19 | unknown object (1); bytecode differs (1) |
 | Fixed ESMs | DeadMoney.esm | 346 / 347 | unknown object (1) |
 | Fixed ESMs | FalloutNV.esm | 2580 / 2581 | reads a variable its target no longer has (1) |
@@ -30,10 +30,10 @@ scripts identical (97.6%).
 | Fixed ESMs | HonestHearts.esm | 236 / 239 | unknown object (2); bytecode differs (1) |
 | Fixed ESMs | LonesomeRoad.esm | 240 / 242 | unknown object (1); bytecode differs (1) |
 | Fixed ESMs | OldWorldBlues.esm | 274 / 278 | unknown object (3); bytecode differs (1) |
-| Goodies | ExtraGoodies.esp | 50 / 53 | bytecode differs (3) |
+| Goodies | ExtraGoodies.esp | 52 / 53 | bytecode differs (1) |
 | Goodies | Goodies.esp | 88 / 109 | bytecode differs (17); reads a variable its target no longer has (1); missing ) (1); `2` in expression (1) |
 | JIP Companions Command and Control | JIP Companions Command & Control.esp | 14 / 20 | `.` in expression (2); `$` in expression (1); `:=` in expression (1); unknown command (1) |
-| Just Assorted Mods | JustAssortedMods.esp | 21 / 52 | bytecode differs (19); unknown name (5); `$` in arguments (3); `Let` not supported (1) |
+| Just Assorted Mods | JustAssortedMods.esp | 39 / 52 | unknown name (5); `$` in arguments (3); `Let` not supported (1); `(` in expression (1) |
 | ML Utilities Checker | ML Utilities Checker.esm | 0 / 1 | bytecode differs (1) |
 | Return to Sierra Madre | return_deadmoney.esp | 1 / 1 |  |
 | Speculatores Augusti | SpeculatoresAugusti.esp | 35 / 35 |  |
@@ -84,6 +84,8 @@ from the Steam masters in known-differences.md.
 - Commas between a call's arguments inside a vanilla expression
   (`if (ListGetFormIndex List, rForm > -1)`), and `=` as assignment inside an xNVSE expression
   (`if eval (iCount = player.GetItemCount X) > 0`).
+- A parenthesized string argument to an xNVSE command is an inline expression, like any other
+  parameter (`SetUIStringEx ("..." + x) ...`); it was compiled as literal text.
 - Typed parameters in a function header (`Begin Function {ref rActor, int iCount}`) declare
   the ones not declared yet.
 - FormIDs written in hex: bare with 6 to 8 digits (`... 0010AF14`), or quoted with any number
