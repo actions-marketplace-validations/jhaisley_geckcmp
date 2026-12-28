@@ -127,7 +127,8 @@ pub fn tokenize(line: &str) -> Result<Vec<Tok>, String> {
             i += 2;
             continue;
         }
-        if "<>+-*/%()[]{},.:!&|^$#@=".contains(c) {
+        // a backtick is punctuation too: a line of them is ignored like `------`
+        if "<>+-*/%()[]{},.:!&|^$#@=`".contains(c) {
             toks.push(Tok::Op(c.to_string()));
             i += 1;
             continue;

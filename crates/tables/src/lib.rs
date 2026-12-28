@@ -266,6 +266,11 @@ const ENUM_SEEDS: &[EnumSeed] = &[
         "critical stage",
         &[(2, "GooEnd"), (3, "DisintegrateStart")],
     ),
+    (
+        0x29,
+        "miscellaneous stat",
+        &[(1, "Locations Discovered"), (10, "Times Addicted")],
+    ),
 ];
 
 fn extract_enums(pe: &pe::Pe) -> Result<std::collections::BTreeMap<u32, Vec<String>>> {
@@ -317,8 +322,18 @@ fn find_name_table(pe: &pe::Pe, seeds: &[(usize, &str)]) -> Option<Vec<String>> 
                     .all(|(i, n)| name_at(*i).is_some_and(|s| s.eq_ignore_ascii_case(n)))
                 {
                     let mut names = Vec::new();
-                    // names are single words; anything else is past the end of the table
-                    while let Some(n) = name_at(names.len()).filter(|n| !n.contains(' ')) {
+                    // names are single words (or plain phrases when the seeds are); anything
+                    // else is past the end of the table
+                    let spaced = seeds.iter().any(|(_, n)| n.contains(' '));
+                    let is_name = |n: &String| {
+                        !n.is_empty()
+                            && n.chars().all(|c| {
+                                c.is_ascii_alphanumeric()
+                                    || matches!(c, '_' | '-' | '\'')
+                                    || (spaced && c == ' ')
+                            })
+                    };
+                    while let Some(n) = name_at(names.len()).filter(is_name) {
                         if names.len() >= 1024 {
                             break;
                         }

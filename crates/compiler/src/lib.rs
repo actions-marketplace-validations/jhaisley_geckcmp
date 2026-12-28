@@ -272,7 +272,10 @@ impl Compiler<'_> {
             .env
             .form(name)
             .ok_or_else(|| format!("unknown object {name}"))?;
-        self.reference(RefEntry::Form(f.form_id))
+        // `player` and `PlayerREF` are both the player (0x14), but the GECK can hold them as two
+        // list entries: the keyword takes the first match, the editor ID the last
+        let last = name.eq_ignore_ascii_case("playerref");
+        self.reference_at(RefEntry::Form(f.form_id), last)
     }
 
     fn statement(&mut self, t: &[Tok]) -> R<()> {
@@ -491,6 +494,11 @@ impl Compiler<'_> {
     /// Encode a command's (or block's) arguments: count + each argument, or nothing when the
     /// command takes no parameters at all.
     fn arguments(&mut self, cmd: &Command, t: &[Tok]) -> R<Vec<u8>> {
+        if cmd.params.is_empty() && matches!(cmd.parse, ParseKind::Vanilla | ParseKind::Nvse) {
+            // the GECK ignores whatever follows a command that takes no parameters, even an
+            // expression (`getfurnituremarkerid == 26`)
+            return Ok(Vec::new());
+        }
         let mut args = split_args(t)?;
         if cmd.parse == ParseKind::Nvse {
             // xNVSE format strings: %r becomes a newline when compiled
@@ -513,10 +521,6 @@ impl Compiler<'_> {
                     cmd.name
                 ))
             }
-        }
-        if cmd.params.is_empty() {
-            // the GECK ignores arguments to commands that take none
-            return Ok(Vec::new());
         }
         if args.len() > cmd.params.len() {
             return Err(format!("too many arguments for {}", cmd.name));
@@ -604,7 +608,7 @@ impl Compiler<'_> {
                     .ok_or("empty axis")?
                     .to_ascii_uppercase(),
             ),
-            0x05 | 0x0A | 0x12 | 0x37 => {
+            0x05 | 0x0A | 0x12 | 0x29 | 0x37 => {
                 let v = self.env.enum_value(type_id, &text).ok_or_else(|| {
                     format!("unknown value {text} for parameter type {type_id:#x}")
                 })?;

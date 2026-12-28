@@ -270,7 +270,8 @@ fn verify(
     }
     println!(
         "{matched}/{total} scripts identical ({:.1}%)",
-        100.0 * matched as f64 / total.max(1) as f64
+        // round down, so a single mismatch never shows as 100.0%
+        (1000.0 * matched as f64 / total.max(1) as f64).floor() / 10.0
     );
     Ok(())
 }
