@@ -111,6 +111,7 @@ impl Mock {
         };
         let commands = commands.into_iter().chain([
             special("while", OP_WHILE, "while"),
+            special("ForEach", 0x153D, "while"),
             special("loop", OP_LOOP, "loop"),
             special("continue", OP_CONTINUE, "continue"),
             special("break", OP_BREAK, "continue"),
@@ -637,4 +638,19 @@ fn variable_letter_follows_the_type_byte() {
 fn arrow_function_body_may_be_an_assignment() {
     let assign = code("short x\r\nTestRun ({} => x = 1)");
     assert_eq!(assign, code("short x\r\nTestRun ({} => x := 1)"));
+}
+
+#[test]
+fn foreach_in_parentheses() {
+    let src = |s: &str| format!("array_var b\r\n{s}\r\nloop");
+    assert_eq!(
+        code(&src("foreach (array_var a <- b)")),
+        code(&src("foreach array_var a <- b"))
+    );
+}
+
+#[test]
+fn string_variable_argument_inside_xnvse_expressions() {
+    let c = code("string_var sv\r\nref r\r\nlet r := TestLookup $sv");
+    assert!(has(&c, &[3, 0, b'$', b's', b'v']), "{c:02x?}");
 }

@@ -138,6 +138,15 @@ impl Compiler<'_> {
 
     /// `while`/`foreach`: opcode, u32 jump target (patched at `loop`), version 1, expression.
     pub(crate) fn loop_start(&mut self, head: &str, t: &[Tok]) -> R<()> {
+        // `foreach (array_var a <- ...)`: parentheses around it all write nothing
+        let t = match t {
+            [first, .., last]
+                if first.is_op("(") && last.is_op(")") && matching_paren(t, 0)? == t.len() - 1 =>
+            {
+                &t[1..t.len() - 1]
+            }
+            _ => t,
+        };
         let t = self.inline_declaration(t)?;
         let cmd = self.nvse_command(head)?;
         let mut pos = 0;
@@ -511,6 +520,13 @@ impl Compiler<'_> {
                         }
                         Some(Tok::Op(o))
                             if o == "-" && matches!(t.get(*pos + 1), Some(Tok::Num(_))) =>
+                        {
+                            flat.extend_from_slice(&t[*pos..*pos + 2]);
+                            *pos += 2;
+                        }
+                        // `$sWeapon`: a string variable's text
+                        Some(Tok::Op(o))
+                            if o == "$" && matches!(t.get(*pos + 1), Some(Tok::Ident(_))) =>
                         {
                             flat.extend_from_slice(&t[*pos..*pos + 2]);
                             *pos += 2;
