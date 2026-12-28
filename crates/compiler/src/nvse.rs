@@ -199,6 +199,10 @@ impl Compiler<'_> {
         self.lambda(&t[open..=close], |c| {
             // the body is a whole expression, an assignment included (`{} => q.x = 1`)
             let expr = c.nv_expr(t, pos, 0)?;
+            // `({} => a > 0, b > 2)`: xNVSE ends the body at the comma and drops the rest
+            if open > 0 && t[open - 1].is_op("(") && t.get(*pos).is_some_and(|x| x.is_op(",")) {
+                *pos = matching_paren(t, open - 1)?;
+            }
             let cmd = c.nvse_command("SetFunctionValue")?;
             let mut p = vec![1];
             push_u16(&mut p, len16(expr.len() + 2)?);

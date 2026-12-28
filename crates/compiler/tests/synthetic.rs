@@ -731,3 +731,15 @@ fn no_arguments_follow_the_record_when_parameters_changed() {
         "{c:02x?}"
     );
 }
+
+#[test]
+fn arrow_function_body_ends_at_a_comma() {
+    let c = code("short x\r\nTestRun ({} => x > 0, x > 2)");
+    assert_eq!(c, code("short x\r\nTestRun ({} => x > 0)"));
+}
+
+#[test]
+fn extra_number_in_an_expression_is_one_more_operand() {
+    let c = code("short x\r\nif TestNum 1 2 3 == x\r\nendif");
+    assert!(has(&c, b" 3 "), "{c:02x?}");
+}

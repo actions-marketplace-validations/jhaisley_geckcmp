@@ -981,6 +981,11 @@ impl Compiler<'_> {
     /// Precedence climbing; binary operators are written after both operands.
     fn expr_bp(&mut self, t: &[Tok], pos: &mut usize, min: u8, out: &mut Vec<u8>) -> R<()> {
         self.operand(t, pos, out)?;
+        // a number after an operand, with no operator between (`GetWeaponItemMod 2 W 2 == M`,
+        // one argument too many): the GECK writes it as one more operand
+        while matches!(t.get(*pos), Some(Tok::Num(_))) {
+            self.operand(t, pos, out)?;
+        }
         while let Some(Tok::Op(op)) = t.get(*pos) {
             // in the GECK, || binds tighter than &&
             let prec = match op.as_str() {

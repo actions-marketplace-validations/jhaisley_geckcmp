@@ -51,8 +51,6 @@ from the Steam masters in known-differences.md.
 
 ## What the failures are
 
-- **Newer xNVSE syntax not supported yet:** a comma after an arrow function's body
-  (`({} => a > 0, b > 2)`, reported as "missing )").
 - **unknown object:** a name no record has: renamed or deleted since the script was compiled
   (stale records, as in known-differences.md), or a typo (`VStripMark53'` in Goodies).
 - **`.` in expression:** a quest variable as a command's argument inside `if`
@@ -117,8 +115,12 @@ from the Steam masters in known-differences.md.
 - `%r` and `%q` in a string inside an xNVSE expression (`let s := "Hack " + $r + "%r(Science"`),
   as in a command's format string.
 - A plugin command called without arguments whose optional parameters changed between versions
-  (JIP's `GetReticleRange`, `GetItemRefCurrentHealth`, `GetGlobalTimeMultiplier`): the record's
+  (`GetReticleRange`, `GetItemRefCurrentHealth`, `GetGlobalTimeMultiplier`): the record's
   bytecode shows whether it wrote an argument count, and the compile keeps that.
+- A comma after an arrow function's body (`({} => a > 0, b > 2)`): xNVSE ends the body at the
+  comma and drops the rest, so the function only checks `a > 0`.
+- A number after a command's last argument in a vanilla expression
+  (`if GetWeaponItemMod 2 W 2 == M`): the GECK writes it as one more operand.
 
 ## Running it
 
