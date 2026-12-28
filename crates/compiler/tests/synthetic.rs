@@ -267,3 +267,10 @@ fn continue_and_break_are_bare_commands() {
     let bad = "scn T\r\nbegin GameMode\r\ncontinue\r\nend\r\n";
     assert!(compile(bad, &Mock::new(), &Prior::default()).is_err());
 }
+
+#[test]
+fn call_arguments_may_be_separated_by_commas() {
+    let plain = code("Call TestFn 20 20");
+    assert_eq!(code("Call TestFn, 20, 20"), plain);
+    assert_eq!(code("Call TestFn 20, 20"), plain);
+}

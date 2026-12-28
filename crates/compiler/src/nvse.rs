@@ -407,6 +407,10 @@ impl Compiler<'_> {
     /// `call Fn a b`: one sized argument (the function), then u8 count + sized arguments.
     fn call_args(&mut self, t: &[Tok], pos: &mut usize) -> R<Vec<u8>> {
         let func = sized(self.nv_expr(t, pos, ARG_PREC)?)?;
+        // `Call Fn, 20, 20`: a comma may follow the function as well as each argument
+        if t.get(*pos).is_some_and(|x| x.is_op(",")) {
+            *pos += 1;
+        }
         let mut args = Vec::new();
         while starts_operand(t.get(*pos)) {
             args.push(sized(self.nv_expr(t, pos, ARG_PREC)?)?);
