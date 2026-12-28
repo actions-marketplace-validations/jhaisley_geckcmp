@@ -6,8 +6,8 @@ bytecode, variables, references and header the plugin holds (see
 with xNVSE are a real-world test of the xNVSE syntax beyond the vanilla masters.
 
 **Setup:** a modlist that started as Viva New Vegas (VNV), with more mods added by hand, as
-installed on 2026-12-28. Every plugin that
-holds scripts checked against its masters from the modlist and the game's Data folder. geckcmp
+installed on 2026-12-28. Every plugin that holds scripts was checked against its masters from
+the modlist and the game's Data folder. geckcmp
 commit 03f7884, with command tables from `geckcmp extract --live` (xNVSE and its plugins loaded
 in the GECK).
 
