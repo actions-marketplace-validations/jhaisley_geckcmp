@@ -8,6 +8,7 @@ pub mod env;
 pub mod lexer;
 mod nvse;
 pub mod verify;
+pub mod write;
 
 use env::{Env, FormKind};
 use geckcmp_tables::{Command, ParseKind};

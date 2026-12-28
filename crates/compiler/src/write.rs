@@ -1,0 +1,140 @@
+//! Turn compiled output into a script record's subrecords, keeping what the GECK keeps.
+
+use crate::env::{record_vars, Env};
+use crate::{compile, Compiled, Prior, RefEntry, VarKind};
+use geckcmp_esp::{Record, Subrecord};
+
+fn u32le(b: &[u8], at: usize) -> u32 {
+    b.get(at..at + 4)
+        .map(|s| u32::from_le_bytes(s.try_into().unwrap()))
+        .unwrap_or(0)
+}
+
+/// What the record holds now, as the starting point for numbering.
+pub fn prior_of(subs: &[Subrecord], rec: &Record) -> Prior {
+    let schr = subs
+        .iter()
+        .find(|s| &s.sig == b"SCHR")
+        .map(|s| s.data.clone())
+        .unwrap_or_default();
+    Prior {
+        vars: record_vars(rec)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|v| (v.name, v.index))
+            .collect(),
+        last_index: u32le(&schr, 12),
+        refs: subs
+            .iter()
+            .filter_map(|s| match &s.sig {
+                b"SCRO" => Some(RefEntry::Form(u32le(&s.data, 0))),
+                b"SCRV" => Some(RefEntry::Var(u32le(&s.data, 0))),
+                _ => None,
+            })
+            .collect(),
+    }
+}
+
+/// The record's subrecords after compiling `source` into it. EDID and the script type/flags in
+/// SCHR are kept; everything else is rebuilt.
+pub fn script_subrecords(old: &[Subrecord], source: &str, out: &Compiled) -> Vec<Subrecord> {
+    let old_schr = old
+        .iter()
+        .find(|s| &s.sig == b"SCHR")
+        .map(|s| s.data.clone())
+        .unwrap_or_else(|| vec![0; 20]);
+    let mut schr = Vec::with_capacity(20);
+    schr.extend_from_slice(old_schr.get(0..4).unwrap_or(&[0; 4]));
+    schr.extend_from_slice(&(out.refs.len() as u32).to_le_bytes());
+    schr.extend_from_slice(&(out.code.len() as u32).to_le_bytes());
+    schr.extend_from_slice(&out.last_index.to_le_bytes());
+    // script type (u16) and flags (u16) stay as they were; a new record is an enabled object
+    match old_schr.get(16..20) {
+        Some(tail) => schr.extend_from_slice(tail),
+        None => schr.extend_from_slice(&[0, 0, 1, 0]),
+    }
+    let mut subs = Vec::new();
+    if let Some(edid) = old.iter().find(|s| &s.sig == b"EDID") {
+        subs.push(edid.clone());
+    }
+    subs.push(Subrecord::new(b"SCHR", schr));
+    subs.push(Subrecord::new(b"SCDA", out.code.clone()));
+    // the GECK stores the source without a terminator, in the editor's 8-bit encoding
+    subs.push(Subrecord::new(
+        b"SCTX",
+        source.chars().map(|c| c as u32 as u8).collect(),
+    ));
+    for v in &out.vars {
+        let mut slsd = vec![0u8; 24];
+        slsd[..4].copy_from_slice(&v.index.to_le_bytes());
+        slsd[16] = u8::from(v.kind == VarKind::Int);
+        subs.push(Subrecord::new(b"SLSD", slsd));
+        let mut name = v.name.as_bytes().to_vec();
+        name.push(0);
+        subs.push(Subrecord::new(b"SCVR", name));
+    }
+    for r in &out.refs {
+        subs.push(match r {
+            RefEntry::Form(fid) => Subrecord::new(b"SCRO", fid.to_le_bytes().to_vec()),
+            RefEntry::Var(idx) => Subrecord::new(b"SCRV", idx.to_le_bytes().to_vec()),
+        });
+    }
+    subs
+}
+
+pub enum Change {
+    /// Compiled output equals what the record holds.
+    Unchanged,
+    /// The record was rewritten.
+    Rewritten,
+}
+
+/// Compile `source` into `rec`. Only rewrites the record when the result differs.
+/// `fresh` numbers variables and references from scratch, as for a never-compiled script.
+pub fn compile_into(
+    rec: &mut Record,
+    source: &str,
+    env: &dyn Env,
+    fresh: bool,
+) -> Result<Change, crate::Error> {
+    let old = rec.subrecords().map_err(|e| crate::Error {
+        line: 0,
+        message: e.to_string(),
+    })?;
+    let prior = if fresh {
+        Prior::default()
+    } else {
+        prior_of(&old, rec)
+    };
+    let out = compile(source, env, &prior)?;
+    let new = script_subrecords(&old, source, &out);
+    if same_script(&old, &new) {
+        return Ok(Change::Unchanged);
+    }
+    rec.set_subrecords(&new).map_err(|e| crate::Error {
+        line: 0,
+        message: e.to_string(),
+    })?;
+    Ok(Change::Rewritten)
+}
+
+/// Equal apart from SLSD's unused bytes (uninitialized memory in GECK output) and a trailing
+/// terminator on SCTX (some tools add one).
+fn same_script(a: &[Subrecord], b: &[Subrecord]) -> bool {
+    let norm = |s: &Subrecord| -> (Vec<u8>, Vec<u8>) {
+        match &s.sig {
+            // only the index (bytes 0..4) and type flag (byte 16) are real data
+            b"SLSD" => {
+                let mut v = s.data.get(..4).unwrap_or(&s.data).to_vec();
+                v.extend(s.data.get(16..17).unwrap_or(&[]));
+                (s.sig.to_vec(), v)
+            }
+            b"SCTX" => (
+                s.sig.to_vec(),
+                s.data.strip_suffix(&[0]).unwrap_or(&s.data).to_vec(),
+            ),
+            _ => (s.sig.to_vec(), s.data.clone()),
+        }
+    };
+    a.len() == b.len() && a.iter().zip(b).all(|(x, y)| norm(x) == norm(y))
+}

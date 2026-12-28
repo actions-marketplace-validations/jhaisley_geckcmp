@@ -24,5 +24,6 @@ GECK (bytecode, variables, references and header). The remaining six:
 - Unbalanced `elseif`/`else`/`endif` compile: with no open `if`, there is nothing to patch.
 - Arguments to commands that take no parameters are ignored.
 - Lines made only of punctuation (e.g. `------`) are ignored.
-- The SLSD padding bytes the GECK writes are uninitialized memory; geckcmp writes zeros and
-  `verify` does not compare them.
+- SLSD holds only two real fields, the variable index (bytes 0..4) and the type flag (byte 16).
+  The GECK fills the rest with uninitialized memory (a heap pointer at 4..8, string fragments at
+  17..24); geckcmp writes zeros there and compares only the real fields.

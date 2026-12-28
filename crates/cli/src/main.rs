@@ -27,7 +27,31 @@ enum Command {
         live: bool,
     },
     /// Compile every script in a plugin and write the results into it.
-    Compile,
+    Compile {
+        /// The plugin to compile into (rewritten in place unless --out is given).
+        plugin: PathBuf,
+        /// Folder of `<EditorID>.gek` sources; scripts without one compile from their stored text.
+        #[arg(long)]
+        scripts: Option<PathBuf>,
+        /// Folders to look for masters in (besides the plugin's own folder).
+        #[arg(
+            long,
+            default_value = r"C:\Program Files (x86)\Steam\steamapps\common\Fallout New Vegas\Data"
+        )]
+        data: Vec<PathBuf>,
+        /// Command tables (all.json from `extract --live`, else vanilla.json).
+        #[arg(long)]
+        tables: Option<PathBuf>,
+        /// Write the result here instead of replacing the plugin.
+        #[arg(long)]
+        out: Option<PathBuf>,
+        /// Compile and report, but write nothing.
+        #[arg(long)]
+        dry_run: bool,
+        /// Ignore existing variable and reference numbering (as for never-compiled scripts).
+        #[arg(long, hide = true)]
+        fresh: bool,
+    },
     /// Compile every script in a plugin and compare with its GECK-compiled bytecode.
     Verify {
         /// The plugin (or master) whose scripts to check.
@@ -80,7 +104,23 @@ fn main() -> Result<()> {
             show,
             only,
         } => verify(&plugin, &data, tables, show, only.as_deref()),
-        Command::Compile => anyhow::bail!("not implemented yet"),
+        Command::Compile {
+            plugin,
+            scripts,
+            data,
+            tables,
+            out,
+            dry_run,
+            fresh,
+        } => compile(
+            &plugin,
+            scripts.as_deref(),
+            &data,
+            tables,
+            out.as_deref(),
+            dry_run,
+            fresh,
+        ),
     }
 }
 
@@ -222,5 +262,123 @@ fn verify(
         "{matched}/{total} scripts identical ({:.1}%)",
         100.0 * matched as f64 / total.max(1) as f64
     );
+    Ok(())
+}
+
+/// `<EditorID>.gek` files in `dir`, by lowercase EditorID.
+fn sources(dir: &std::path::Path) -> Result<std::collections::HashMap<String, String>> {
+    let mut map = std::collections::HashMap::new();
+    for entry in std::fs::read_dir(dir)? {
+        let path = entry?.path();
+        if path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("gek"))
+        {
+            let bytes = std::fs::read(&path)?;
+            // scripts are 8-bit text; keep every byte as one character
+            let text: String = bytes.iter().map(|&b| b as char).collect();
+            let stem = path
+                .file_stem()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .to_lowercase();
+            map.insert(stem, text.replace("\r\n", "\n").replace('\n', "\r\n"));
+        }
+    }
+    Ok(map)
+}
+
+fn compile(
+    plugin: &std::path::Path,
+    scripts: Option<&std::path::Path>,
+    data: &[PathBuf],
+    tables: Option<PathBuf>,
+    out: Option<&std::path::Path>,
+    dry_run: bool,
+    fresh: bool,
+) -> Result<()> {
+    use geckcmp_compiler::write::{compile_into, Change};
+    let tables = load_tables(tables)?;
+    let sources = match scripts {
+        Some(d) => sources(d)?,
+        None => Default::default(),
+    };
+    let name = plugin
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
+    let mut current = geckcmp_esp::Plugin::load(plugin)?;
+    let mut rewritten = std::collections::BTreeSet::new();
+    // a script can read another script's variables, so compile until nothing changes
+    for pass in 1..=4 {
+        let mut masters = Vec::new();
+        for m in current.masters()? {
+            let path = data
+                .iter()
+                .map(|d| d.join(&m))
+                .chain(plugin.parent().map(|p| p.join(&m)))
+                .find(|p| p.is_file())
+                .ok_or_else(|| anyhow::anyhow!("master {m} not found"))?;
+            masters.push((m, geckcmp_esp::Plugin::load(path)?));
+        }
+        masters.push((name.clone(), current.clone()));
+        let lo = geckcmp_esp::loadorder::LoadOrder::from_files(masters)?;
+        let env = geckcmp_compiler::env::Project::new(&tables, &lo);
+        let mut next = current.clone();
+        let mut changed = 0;
+        let mut errors = Vec::new();
+        next.for_each_record_mut(&mut |rec| {
+            if &rec.sig != b"SCPT" {
+                return Ok(());
+            }
+            let edid = rec.editor_id()?.unwrap_or_default();
+            let source = match sources.get(&edid.to_lowercase()) {
+                Some(s) => s.clone(),
+                None => match rec.subrecords()?.into_iter().find(|s| &s.sig == b"SCTX") {
+                    Some(s) => s.data.iter().map(|&b| b as char).collect(),
+                    None => return Ok(()),
+                },
+            };
+            match compile_into(rec, source.trim_end_matches('\0'), &env, fresh && pass == 1) {
+                Ok(Change::Rewritten) => {
+                    changed += 1;
+                    rewritten.insert(edid);
+                }
+                Ok(Change::Unchanged) => {}
+                Err(e) => errors.push(format!("{edid}: {e}")),
+            }
+            Ok(())
+        })?;
+        if !errors.is_empty() {
+            for e in &errors {
+                eprintln!("error: {e}");
+            }
+            anyhow::bail!(
+                "{} script(s) failed to compile; nothing written",
+                errors.len()
+            );
+        }
+        current = next;
+        if changed == 0 {
+            println!("pass {pass}: no changes");
+            break;
+        }
+        println!("pass {pass}: {changed} script(s) rewritten");
+    }
+    println!(
+        "{} script(s) compiled into {name}: {}",
+        rewritten.len(),
+        rewritten.iter().cloned().collect::<Vec<_>>().join(", ")
+    );
+    if dry_run {
+        println!("dry run: nothing written");
+        return Ok(());
+    }
+    if !rewritten.is_empty() || out.is_some() {
+        let target = out.unwrap_or(plugin);
+        current.save(target)?;
+        println!("wrote {}", target.display());
+    }
     Ok(())
 }

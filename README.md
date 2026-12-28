@@ -4,7 +4,7 @@ A standalone compiler for Fallout: New Vegas scripts written in native GECK synt
 xNVSE extensions (`let`, arrays, `while` loops, user-defined functions, `call`). It writes the
 compiled script records straight into a plugin, so a build needs no GECK and no clicking.
 
-**Status:** the compiler reproduces the GECK byte for byte on 2,570 of the 2,576 scripts in `FalloutNV.esm` (see [docs/known-differences.md](docs/known-differences.md)) and on all 35 scripts of a real xNVSE mod that uses `let`, arrays, loops, user-defined functions and `call`. Writing compiled scripts into a plugin (`geckcmp compile`) is next.
+**Status:** the compiler reproduces the GECK byte for byte on 2,570 of the 2,576 scripts in `FalloutNV.esm` (see [docs/known-differences.md](docs/known-differences.md)) and on all 35 scripts of a real xNVSE mod that uses `let`, arrays, loops, user-defined functions and `call`. `geckcmp compile` writes compiled scripts straight into a plugin.
 
 ## How it is checked
 
@@ -27,8 +27,17 @@ geckcmp extract --live              # also read the full table (xNVSE + plugins)
                                     # -> local/tables/all.json (start the GECK through your mod
                                     # manager first, so xNVSE and its plugins are loaded)
 geckcmp verify FalloutNV.esm        # compile every script, compare with the GECK's bytecode
-geckcmp compile --plugin My.esp     # compile and write the results into the plugin
+geckcmp compile My.esp --scripts src/   # compile every script (from src/<EditorID>.gek, else the
+                                        # stored source) and write the results into the plugin
+geckcmp compile My.esp --dry-run        # report what would change, write nothing
 ```
+
+## How `compile` numbers things
+
+Like the GECK, geckcmp keeps a script's existing variable indices and reference list (save games
+depend on variable indices) and only numbers new ones. Scripts that read other scripts'
+variables (`Quest.var`) are compiled in passes until nothing changes, so declaration order does
+not matter. A script whose output is unchanged is left byte-for-byte alone.
 
 ## License
 
