@@ -104,7 +104,7 @@ jobs:
     runs-on: [self-hosted, linux]
     steps:
       - uses: actions/checkout@v4
-      - uses: jhaisley/geckcmp@v0.2.0
+      - uses: jhaisley/geckcmp@v0.2.1
         with:
           plugin: MyMod.esp
           data: /srv/fnv/Data
@@ -114,7 +114,7 @@ jobs:
 Compile `.gek` sources into the plugin and keep the result:
 
 ```yaml
-      - uses: jhaisley/geckcmp@v0.2.0
+      - uses: jhaisley/geckcmp@v0.2.1
         with:
           command: compile
           plugin: build/MyMod.esp
