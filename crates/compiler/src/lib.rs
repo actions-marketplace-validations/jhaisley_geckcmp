@@ -827,7 +827,7 @@ impl Compiler<'_> {
     }
 
     fn argument(&mut self, type_id: u32, arg: &[Tok]) -> R<Vec<u8>> {
-        if arg.first().is_some_and(|x| x.is_op("(")) && type_id != 0x00 {
+        if arg.first().is_some_and(|x| x.is_op("(")) {
             // xNVSE: a parenthesized argument is an inline expression, marked 0xFFFF
             let mut pos = 0;
             let expr = self.nv_expr(arg, &mut pos, 0)?;

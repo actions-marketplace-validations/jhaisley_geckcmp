@@ -485,3 +485,16 @@ fn equals_assigns_inside_xnvse_expressions() {
     let walrus = code("short x\r\nif eval (x := 5) > 0\r\nTestPing\r\nendif");
     assert_eq!(assign, walrus);
 }
+
+#[test]
+fn parenthesized_string_argument_is_an_expression() {
+    // count 2, then the string argument as `ff ff`, its length and an xNVSE expression
+    let c = code("TestSetDouble (\"a\") 1");
+    let mut want = OP_SET_DOUBLE.to_le_bytes().to_vec();
+    want.extend_from_slice(&[0, 0]); // the length, checked below
+    let at = c
+        .windows(2)
+        .position(|w| w == &want[..2])
+        .expect("statement");
+    assert_eq!(&c[at + 4..at + 8], &[2, 0, 0xFF, 0xFF], "{c:02x?}");
+}
