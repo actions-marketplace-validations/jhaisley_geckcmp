@@ -87,7 +87,10 @@ impl Mock {
             special("break", OP_BREAK, "continue"),
             special("Call", OP_CALL, "Call"),
         ]);
-        let blocks = [command("GameMode", 0, vec![], ParseKind::Vanilla)];
+        let blocks = [
+            command("GameMode", 0, vec![], ParseKind::Vanilla),
+            command("Function", 0x0D, vec![], ParseKind::Vanilla),
+        ];
         Mock {
             commands: commands
                 .into_iter()
@@ -273,4 +276,25 @@ fn call_arguments_may_be_separated_by_commas() {
     let plain = code("Call TestFn 20 20");
     assert_eq!(code("Call TestFn, 20, 20"), plain);
     assert_eq!(code("Call TestFn 20, 20"), plain);
+}
+
+/// Compile a whole script (no wrapping block).
+fn whole(source: &str) -> Compiled {
+    compile(source, &Mock::new(), &Prior::default()).unwrap_or_else(|e| panic!("{e}"))
+}
+
+#[test]
+fn typed_function_parameters_declare_variables() {
+    let typed = whole("scn T\r\nBegin Function {ref rItem, int iCount}\r\nTestPing\r\nEnd\r\n");
+    let plain = whole(
+        "scn T\r\nref rItem\r\nint iCount\r\nBegin Function {rItem, iCount}\r\nTestPing\r\nEnd\r\n",
+    );
+    assert_eq!(typed.code, plain.code);
+    assert_eq!(typed.vars, plain.vars);
+    // already declared: the type in the header changes nothing
+    let both = whole(
+        "scn T\r\nref rItem\r\nint iCount\r\nBegin Function {ref rItem, int iCount}\r\nTestPing\r\nEnd\r\n",
+    );
+    assert_eq!(both.code, plain.code);
+    assert_eq!(both.vars, plain.vars);
 }

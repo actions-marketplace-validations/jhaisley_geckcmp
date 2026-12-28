@@ -168,9 +168,21 @@ impl Compiler<'_> {
     /// for each, then the count of array parameters (always 0).
     pub(crate) fn function_params(&mut self, t: &[Tok]) -> R<Vec<u8>> {
         let mut names = Vec::new();
+        // `{ref rActor, int iCount}`: a type before a name declares it, unless it already is
+        let mut kind = None;
         for tok in t {
             match tok {
-                Tok::Ident(n) => names.push(n.clone()),
+                Tok::Ident(n) if kind.is_none() && VarKind::from_keyword(n).is_some() => {
+                    kind = VarKind::from_keyword(n);
+                }
+                Tok::Ident(n) => {
+                    if let Some(k) = kind.take() {
+                        if self.var(n).is_none() {
+                            self.declare(n, k)?;
+                        }
+                    }
+                    names.push(n.clone());
+                }
                 Tok::Op(o) if o == "{" || o == "}" || o == "," => {}
                 other => {
                     return Err(format!(
