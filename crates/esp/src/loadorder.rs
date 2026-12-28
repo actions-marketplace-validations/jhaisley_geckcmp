@@ -224,13 +224,25 @@ fn index_items(
 fn find_file(name: &str, target: &Path, data_dirs: &[PathBuf]) -> Result<PathBuf> {
     let mut dirs: Vec<PathBuf> = target.parent().map(Path::to_path_buf).into_iter().collect();
     dirs.extend(data_dirs.iter().cloned());
-    for d in &dirs {
-        let p = d.join(name);
-        if p.is_file() {
-            return Ok(p);
-        }
+    if let Some(p) = dirs.iter().find_map(|d| file_in(d, name)) {
+        return Ok(p);
     }
     bail!("master {name} not found next to the plugin or in the data folders")
+}
+
+/// `name` in `dir`, matching its case or not: plugins list masters in any case, and only some
+/// file systems ignore it.
+pub fn file_in(dir: &Path, name: &str) -> Option<PathBuf> {
+    let exact = dir.join(name);
+    if exact.is_file() {
+        return Some(exact);
+    }
+    std::fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .find(|e| e.file_name().to_string_lossy().eq_ignore_ascii_case(name))
+        .map(|e| e.path())
+        .filter(|p| p.is_file())
 }
 
 #[cfg(test)]
@@ -303,5 +315,17 @@ mod tests {
         let rec = lo.record(0x0100_0800).unwrap();
         assert_eq!(rec.editor_id().unwrap().as_deref(), Some("ModThing"));
         assert_eq!(lo.to_target(2, 0x0100_0800) >> 24, 0xFF);
+    }
+
+    #[test]
+    fn file_found_in_any_case() {
+        let dir = std::env::temp_dir().join(format!("geckcmp-case-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("FalloutNV.esm"), b"").unwrap();
+        let found = file_in(&dir, "falloutnv.esm").is_some_and(|p| p.is_file());
+        let missing = file_in(&dir, "DeadMoney.esm");
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(found);
+        assert_eq!(missing, None);
     }
 }

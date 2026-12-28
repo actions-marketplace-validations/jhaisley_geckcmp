@@ -171,7 +171,7 @@ fn extra_files(
                 .parent()
                 .into_iter()
                 .chain(data.iter().map(|d| d.as_path()))
-                .any(|d| d.join(name).is_file())
+                .any(|d| geckcmp_esp::loadorder::file_in(d, name).is_some())
         };
         load.extend(PACKS.iter().filter(|p| found(p)).map(|p| p.to_string()));
     }
@@ -384,9 +384,9 @@ fn compile(
     let mut current = geckcmp_esp::Plugin::load(plugin)?;
     let find = |m: &str| {
         data.iter()
-            .map(|d| d.join(m))
-            .chain(plugin.parent().map(|p| p.join(m)))
-            .find(|p| p.is_file())
+            .map(|d| d.as_path())
+            .chain(plugin.parent())
+            .find_map(|d| geckcmp_esp::loadorder::file_in(d, m))
             .ok_or_else(|| anyhow::anyhow!("{m} not found"))
     };
     // extra files don't change between passes; the ones listed as masters load as masters
