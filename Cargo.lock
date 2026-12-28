@@ -145,7 +145,7 @@ dependencies = [
 
 [[package]]
 name = "geckcmp"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -156,7 +156,7 @@ dependencies = [
 
 [[package]]
 name = "geckcmp-compiler"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "geckcmp-esp",
@@ -165,7 +165,7 @@ dependencies = [
 
 [[package]]
 name = "geckcmp-esp"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "flate2",
@@ -173,7 +173,7 @@ dependencies = [
 
 [[package]]
 name = "geckcmp-tables"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "serde",
