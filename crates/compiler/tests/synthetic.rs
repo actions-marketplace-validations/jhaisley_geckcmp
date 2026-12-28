@@ -694,3 +694,22 @@ fn output_variable_parameter_is_the_variable() {
     want.extend_from_slice(&[5, 0, 1, 0, b'f', 1, 0]);
     assert!(has(&c, &want), "{c:02x?}");
 }
+
+#[test]
+fn redeclaration_inside_a_lambda_gets_a_new_variable() {
+    let c = build(
+        "float fv\r\nTestRun (begin function {}\r\nfloat fv\r\nset fv to 1\r\nend)",
+        &Prior::default(),
+    );
+    let fv: Vec<u32> = c
+        .vars
+        .iter()
+        .filter(|v| v.name == "fv")
+        .map(|v| v.index)
+        .collect();
+    assert_eq!(fv, [1, 2]);
+    // the code inside still reads the first one
+    let outside = code("float fv\r\nset fv to 1");
+    let set = &outside[outside.len() - 13..];
+    assert!(has(&c.code, &set[..8]), "{:02x?}", c.code);
+}

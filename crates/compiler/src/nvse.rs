@@ -237,6 +237,7 @@ impl Compiler<'_> {
         let ifs = std::mem::take(&mut self.ifs);
         let loops = std::mem::take(&mut self.loops);
         self.lambda_depth += 1;
+        let scoped = self.scoped.len();
         let built = (|| -> R<()> {
             self.emit(0x1D, &[])?;
             let mut head = vec![Tok::Ident("Function".into())];
@@ -246,6 +247,7 @@ impl Compiler<'_> {
             self.statement(&[Tok::Ident("End".into())])
         })();
         self.lambda_depth -= 1;
+        self.scoped.truncate(scoped);
         let inner = std::mem::replace(&mut self.out.code, code);
         self.stmts = stmts;
         self.blocks = blocks;

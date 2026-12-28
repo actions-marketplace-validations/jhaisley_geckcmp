@@ -57,9 +57,10 @@ from the Steam masters in known-differences.md.
   (stale records, as in known-differences.md), or a typo (`VStripMark53'` in Goodies).
 - **`.` in expression:** a quest variable as a command's argument inside `if`
   (`if IsKeyPressed EMLean.iLeanLeftKey`).
-- **bytecode differs:** compiles, but to different bytecode. Not yet investigated; some are
-  stale records (GoodiesBennyAmbushUDF reads `GoodiesQUEST.iBennyDone` as variable 84, which is
-  now 30).
+- **bytecode differs:** compiles, but to different bytecode. Many are stale records:
+  GoodiesBennyAmbushUDF reads `GoodiesQUEST.iBennyDone` as variable 84, which is now 30, and
+  four YUPDate scripts read `YUPDateQUEST.iLRGMST` and `iDMGMST` as variables 15 and 16, which
+  are now 29 and 30.
 
 ## Fixed while testing
 
@@ -111,6 +112,8 @@ from the Steam masters in known-differences.md.
   `set rForm to "00107811"`).
 - Lambdas: `{params} => expr` and an inline `(begin function {params} ... end)`, which can
   span several lines. Each compiles to a nested script inside the expression.
+- A variable declared again inside a lambda (YUPDateMasterSCRIPT's `float fValue`) gets a new
+  index of its own, as newer xNVSE versions do; the code still reads the first one.
 
 ## Running it
 

@@ -149,6 +149,8 @@ struct Compiler<'a> {
     spellings: Vec<(String, usize)>,
     /// How many functions-inside-expressions (lambdas) we're compiling into.
     lambda_depth: usize,
+    /// Variables declared again inside the lambdas being compiled.
+    scoped: Vec<Var>,
 }
 
 use std::collections::HashMap;
@@ -222,6 +224,7 @@ fn compile_once(
         choice,
         spellings: Vec::new(),
         lambda_depth: 0,
+        scoped: Vec::new(),
     };
     // a statement with an unclosed `(` goes on over the next lines (an inline
     // `(begin function {} ... end)`); the lines are kept apart by NEWLINE tokens
@@ -323,6 +326,37 @@ impl Compiler<'_> {
             self.stmts += 1;
         }
         if let Some(v) = self.var(name).cloned() {
+            if self.lambda_depth > 0
+                && !self
+                    .scoped
+                    .iter()
+                    .any(|s| s.name.eq_ignore_ascii_case(name))
+            {
+                // newer compilers give a lambda's own declaration a variable of its own (the
+                // code still reads the first one)
+                let taken = |i: u32| self.out.vars.iter().any(|o| o.index == i);
+                let index = match self
+                    .prior
+                    .vars
+                    .iter()
+                    .find(|p| p.0.eq_ignore_ascii_case(name) && !taken(p.1))
+                {
+                    Some(p) => p.1,
+                    None => {
+                        self.next_index += 1;
+                        self.next_index - 1
+                    }
+                };
+                let var = Var {
+                    name: name.to_string(),
+                    index,
+                    kind,
+                    type_byte: v.type_byte,
+                };
+                self.out.vars.push(var.clone());
+                self.scoped.push(var);
+                return Ok(());
+            }
             // the GECK accepts a repeated declaration: it writes the variable again, same index
             self.out.vars.push(Var {
                 name: name.to_string(),
