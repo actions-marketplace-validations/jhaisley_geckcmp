@@ -15,9 +15,10 @@ master files hold about 2,500 such scripts.
 ## Game data stays on your machine
 
 geckcmp needs the game's script command tables (names, opcodes, parameter types). They are not
-included in this repository. `geckcmp extract` reads them from your own installed `Geck.exe` and
-from xNVSE's `DumpDocs` output, and stores them in `local/`, which is gitignored. Tests that use
-game files read your installed copies and are skipped by default.
+included in this repository. `geckcmp extract` reads them from your own installed `Geck.exe`,
+and `geckcmp extract --live` adds the xNVSE and plugin commands from a running GECK. They are
+stored in `local/` under the current folder, which is gitignored. Tests that use game files read
+your installed copies and are skipped by default.
 
 ## Usage
 
