@@ -5,11 +5,11 @@ GECK (bytecode, variables, references and header). The remaining six:
 
 | Script | Cause | Status |
 |---|---|---|
-| CGTutorialSCRIPT, VCGTutorialSCRIPT | `GetPCMiscStat "Times Addicted"`: a quoted misc-stat name; needs the misc-stat name table | to do |
-| VNelsonHostageRestrain | a bare expression as a statement (`getfurnituremarkerid == 26`) | to do |
+| CGTutorialSCRIPT, VCGTutorialSCRIPT | `GetPCMiscStat "Times Addicted"`: a quoted misc-stat name, compiled as the stat's index (u16: "Locations Discovered" is 1, "Times Addicted" 10); needs the misc-stat name table from Geck.exe | to do |
+| VNelsonHostageRestrain | a bare expression as a statement (`getfurnituremarkerid == 26`): the GECK compiles the command alone, since it takes no parameters | to do |
 | VCG04ActivatorScript | a line of backticks, which the GECK ignores | to do |
-| GomorrahHotelDoorScript | `ref.var` on a reference whose base script lookup fails | to investigate |
-| VHDKimballSpeechSCRIPT | the reference list holds the same form twice and the GECK picks the later copy for one call in the middle of an expression; the rule for which copy it picks is not known yet | to investigate |
+| GomorrahHotelDoorScript | Stale record. It reads `GomorrahCasinoEnterTriggerREF.Follower1` and `.Follower2`, but that reference's script no longer declares them (its variables are now Companion1REF and Companion2REF at indices 3 and 4; indices 1 and 2 were deleted). The bytecode is from before the rename; the GECK would reject the source today. | can't reproduce |
+| VHDKimballSpeechSCRIPT | The reference list holds the player (0x14) twice, at entries 45 and 51. `Player.` calls use entry 45 and `PlayerREF.IsSpellTarget` uses 51: the GECK keeps the spelling apart | to do |
 
 ## GECK behaviors geckcmp reproduces
 
