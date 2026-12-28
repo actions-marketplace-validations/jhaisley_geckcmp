@@ -423,8 +423,12 @@ fn compile(
         }
     }
     let mut rewritten = std::collections::BTreeSet::new();
-    // a script can read another script's variables, so compile until nothing changes
-    for pass in 1..=4 {
+    // a script can read another script's variables, so compile until nothing changes. A script
+    // that reads variables of a script not compiled yet fails in an early pass and succeeds in a
+    // later one, so errors stop the build only once a pass makes no progress.
+    let mut pass = 0;
+    loop {
+        pass += 1;
         let mut masters = Vec::new();
         for m in current.masters()? {
             let path = find(&m).map_err(|_| anyhow::anyhow!("master {m} not found"))?;
@@ -458,7 +462,7 @@ fn compile(
             }
             Ok(())
         })?;
-        if !errors.is_empty() {
+        if !errors.is_empty() && (changed == 0 || pass >= 20) {
             for e in &errors {
                 eprintln!("error: {e}");
             }
@@ -472,7 +476,17 @@ fn compile(
             println!("pass {pass}: no changes");
             break;
         }
-        println!("pass {pass}: {changed} script(s) rewritten");
+        if errors.is_empty() {
+            println!("pass {pass}: {changed} script(s) rewritten");
+        } else {
+            println!(
+                "pass {pass}: {changed} script(s) rewritten, {} retried next pass",
+                errors.len()
+            );
+        }
+        if pass >= 20 {
+            break;
+        }
     }
     println!(
         "{} script(s) compiled into {name}: {}",
@@ -489,4 +503,94 @@ fn compile(
         println!("wrote {}", target.display());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use geckcmp_esp::{Group, Item, Plugin, Subrecord};
+    use std::path::Path;
+
+    fn zstr(s: &str) -> Vec<u8> {
+        let mut v = s.as_bytes().to_vec();
+        v.push(0);
+        v
+    }
+
+    /// A script reading a quest variable that only the same compile adds: the reader fails in
+    /// the first pass and compiles in the next, once the quest script has its new variable.
+    #[test]
+    fn reads_a_variable_added_in_the_same_compile() {
+        let here = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.github/action-test");
+        let mut plugin = Plugin::load(here.join("ActionTest.esp")).unwrap();
+        let mut script = None;
+        plugin.for_each_record(&mut |r| script = Some(r.clone()));
+        let script = script.unwrap();
+        let sid = script.form_id;
+
+        let mut quest = script.clone();
+        quest.sig = *b"QUST";
+        quest.form_id = sid + 1;
+        quest
+            .set_subrecords(&[
+                Subrecord::new(b"EDID", zstr("ActionTestQuest")),
+                Subrecord::new(b"SCRI", sid.to_le_bytes().to_vec()),
+            ])
+            .unwrap();
+        let mut reader = script.clone();
+        reader.form_id = sid + 2;
+        reader
+            .set_subrecords(&[Subrecord::new(b"EDID", zstr("ReaderScript"))])
+            .unwrap();
+        for item in plugin.groups.iter_mut() {
+            if let Item::Group(g) = item {
+                g.items.push(Item::Record(reader.clone()));
+            }
+        }
+        plugin.groups.push(Item::Group(Group {
+            label: *b"QUST",
+            group_type: 0,
+            tail: [0; 8],
+            items: vec![Item::Record(quest)],
+        }));
+
+        let dir = std::env::temp_dir().join(format!("geckcmp-passes-{}", std::process::id()));
+        let src = dir.join("src");
+        std::fs::create_dir_all(&src).unwrap();
+        plugin.save(dir.join("Test.esp")).unwrap();
+        std::fs::write(
+            src.join("ActionTestScript.gek"),
+            "scn ActionTestScript\r\n\r\nshort iCount\r\nfloat fTotal\r\nshort iNew\r\n\r\nbegin GameMode\r\n\tset iNew to 1\r\nend\r\n",
+        )
+        .unwrap();
+        std::fs::write(
+            src.join("ReaderScript.gek"),
+            "scn ReaderScript\r\n\r\nbegin GameMode\r\n\tset ActionTestQuest.iNew to 2\r\nend\r\n",
+        )
+        .unwrap();
+
+        let files = Files {
+            data: &[],
+            extra: &[],
+        };
+        let result = compile(
+            &dir.join("Test.esp"),
+            Some(&src),
+            &files,
+            Some(here.join("tables.json")),
+            Some(&dir.join("Out.esp")),
+            false,
+            false,
+        );
+        let out = Plugin::load(dir.join("Out.esp"));
+        std::fs::remove_dir_all(&dir).unwrap();
+        result.unwrap();
+        let mut compiled = false;
+        out.unwrap().for_each_record(&mut |r| {
+            if r.editor_id().unwrap().as_deref() == Some("ReaderScript") {
+                compiled = r.subrecords().unwrap().iter().any(|s| &s.sig == b"SCDA");
+            }
+        });
+        assert!(compiled, "ReaderScript was not compiled");
+    }
 }

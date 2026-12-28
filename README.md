@@ -149,7 +149,8 @@ geckcmp with `cargo`.
 
 Like the GECK, geckcmp keeps a script's existing variable indices and reference list (save games
 depend on variable indices) and only numbers new ones. Scripts that read other scripts'
-variables (`Quest.var`) are compiled in passes until nothing changes, so declaration order does
+variables (`Quest.var`) are compiled in passes until nothing changes, so a variable added in the
+same compile is found and declaration order does
 not matter. A script whose output is unchanged is left byte-for-byte alone.
 
 ## AI policy
