@@ -3,7 +3,7 @@
 //! or the master count for its own new records). That is the space SCRO entries use.
 
 use crate::{Plugin, Record, Sig};
-use anyhow::{bail, Context, Result};
+use anyhow::{bail, Result};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -23,6 +23,9 @@ pub struct LoadOrder {
     /// per file: its own master index -> target file index
     remaps: Vec<Vec<usize>>,
 }
+
+/// Remap entry for a file the target plugin doesn't list as a master.
+const UNLISTED: usize = usize::MAX;
 
 impl LoadOrder {
     /// Load `target` and its masters, which are looked up next to it, then in `data_dirs`.
@@ -56,10 +59,13 @@ impl LoadOrder {
             let masters = plugin.masters()?;
             let mut remap = Vec::with_capacity(masters.len() + 1);
             for m in &masters {
+                // a master's own master that the target doesn't list: the target can't
+                // reference its forms, so they stay out of reach
                 remap.push(
-                    *target_index
+                    target_index
                         .get(&m.to_lowercase())
-                        .with_context(|| format!("{m} is not a master of the target plugin"))?,
+                        .copied()
+                        .unwrap_or(UNLISTED),
                 );
             }
             remap.push(file_idx);
@@ -70,6 +76,9 @@ impl LoadOrder {
                 let Some(&t) = remap.get(hi.min(remap.len() - 1)) else {
                     return Ok(());
                 };
+                if t == UNLISTED {
+                    return Ok(());
+                }
                 let fid = (rec.form_id & 0x00FF_FFFF) | ((t as u32) << 24);
                 by_fid.insert(fid, (file_idx, p.to_vec()));
                 if let Some(edid) = rec.editor_id()? {
@@ -108,10 +117,16 @@ impl LoadOrder {
     }
 
     /// Convert a FormID stored inside file `file` (e.g. in a subrecord) to the target's space.
+    /// A FormID from a file the target doesn't list maps outside the target's space.
     pub fn to_target(&self, file: usize, raw: u32) -> u32 {
         let remap = &self.remaps[file];
         let hi = ((raw >> 24) as usize).min(remap.len() - 1);
-        (raw & 0x00FF_FFFF) | ((remap[hi] as u32) << 24)
+        let t = if remap[hi] == UNLISTED {
+            0xFF
+        } else {
+            remap[hi] as u32
+        };
+        (raw & 0x00FF_FFFF) | (t << 24)
     }
 
     /// The winning record for a target-space FormID, with the index of the file holding it.
