@@ -5,13 +5,13 @@ bytecode, variables, references and header the plugin holds (see
 [known-differences.md](known-differences.md) for how matching works). Mods compiled by the GECK
 with xNVSE are a real-world test of the xNVSE syntax beyond the vanilla masters.
 
-**Mods tested:** 35 plugins with scripts, on 2026-12-28 with geckcmp d9d5a62. 5,525 of 5,713
-scripts identical (96.7%).
+**Mods tested:** 35 plugins with scripts, on 2026-12-28 with geckcmp aa0a6f2. 5,551 of 5,713
+scripts identical (97.2%).
 
 | Mod (folder) | Plugin | Identical | Main reasons for the rest |
 |---|---|---|---|
 | Advanced Recon - Main File 1 - TECH | Advanced Recon Tech.esm | 60 / 60 |  |
-| Agua Fria | AguaFria.esm | 29 / 41 | unknown object (6); missing ) (3); `$` in arguments (2); bytecode differs (1) |
+| Agua Fria | AguaFria.esm | 30 / 41 | unknown object (6); missing ) (3); `$` in arguments (2) |
 | Bad Touch NVSE | Bad Touch.esm | 3 / 4 | unknown name (1) |
 | Beam Rifle Sniper Orange | Beam Rifle Sniper.esp | 1 / 1 |  |
 | Better Brotherhood | Better Brotherhood.esm | 16 / 19 | unknown name (2); bytecode differs (1) |
@@ -22,7 +22,7 @@ scripts identical (96.7%).
 | Climate Control - 3D Rain | CC - 3D Rain.esp | 0 / 1 | bytecode differs (1) |
 | Climate Control - Rain | CC - Rain.esp | 1 / 2 | bytecode differs (1) |
 | DYNAVISION 3 | DYNAVISION 3.esm | 21 / 23 | `.` in expression (1); unknown object (1) |
-| Enhanced Movement | Enhanced Movement.esp | 12 / 39 | unknown object (18); `.` in expression (4); missing ) (2); bytecode differs (2) |
+| Enhanced Movement | Enhanced Movement.esp | 25 / 39 | bytecode differs (6); `.` in expression (4); missing ) (3); `$` after let (1) |
 | Essential DLC Enhancements Merged | DLC Enhancements.esp | 17 / 19 | unknown object (1); bytecode differs (1) |
 | Fixed ESMs | DeadMoney.esm | 346 / 347 | unknown object (1) |
 | Fixed ESMs | FalloutNV.esm | 2580 / 2581 | reads a variable its target no longer has (1) |
@@ -32,15 +32,15 @@ scripts identical (96.7%).
 | Fixed ESMs | OldWorldBlues.esm | 274 / 278 | unknown object (3); bytecode differs (1) |
 | Goodies | ExtraGoodies.esp | 44 / 53 | unknown object (7); bytecode differs (2) |
 | Goodies | Goodies.esp | 88 / 109 | bytecode differs (17); reads a variable its target no longer has (1); missing ) (1); `2` in expression (1) |
-| JIP Companions Command and Control | JIP Companions Command & Control.esp | 14 / 20 | `.` in expression (2); unknown object (2); unknown command (1); bytecode differs (1) |
-| Just Assorted Mods | JustAssortedMods.esp | 11 / 52 | unknown object (19); bytecode differs (9); unknown name (4); `$` in arguments (3) |
+| JIP Companions Command and Control | JIP Companions Command & Control.esp | 14 / 20 | `.` in expression (2); `$` in expression (1); `:=` in expression (1); unknown command (1) |
+| Just Assorted Mods | JustAssortedMods.esp | 20 / 52 | bytecode differs (18); unknown name (5); `$` in arguments (3); missing ) (2) |
 | ML Utilities Checker | ML Utilities Checker.esm | 0 / 1 | bytecode differs (1) |
 | Return to Sierra Madre | return_deadmoney.esp | 1 / 1 |  |
 | Speculatores Augusti | SpeculatoresAugusti.esp | 35 / 35 |  |
 | Sunshine on my Shoulders | Sunshine On My Shoulders.esm | 3 / 3 |  |
 | The Living Desert - Main File | TLD_Travelers.esm | 53 / 53 |  |
 | The Mod Configuration Menu | The Mod Configuration Menu.esp | 5 / 5 |  |
-| Unofficial Patch NVSE Plus | Unofficial Patch NVSE Plus.esp | 59 / 70 | missing ) (4); bytecode differs (4); `,` after let (1); `,` in expression (1) |
+| Unofficial Patch NVSE Plus | Unofficial Patch NVSE Plus.esp | 62 / 70 | missing ) (5); `,` after let (1); `,` in expression (1); bytecode differs (1) |
 | Vanessa | VanessaFollowerNV.esm | 305 / 308 | `GetSecondsPassed` in expression (1); unknown command (1); unknown object (1) |
 | Vanilla UI Plus (New Vegas) | Vanilla UI Plus.esp | 3 / 7 | `$` in expression (1); `$` in arguments (1); unknown block type _Function (1); unknown name (1) |
 | YUP - Base Game and All DLC | YUP - Base Game + All DLC.esm | 920 / 924 | bytecode differs (3); header differs (1) |
@@ -56,10 +56,11 @@ from the Steam masters in known-differences.md.
   expression (`if eval (iCount = player.GetItemCount X) > 0`), commas inside a vanilla
   `if (...)` (`if (ListGetFormIndex List, rForm > -1)`) and a comma after an arrow function's
   body (`({} => a > 0, b > 2)`); the last three are reported as "missing )".
-- **unknown object:** a name with no matching record. Some are stale records like the ones in
-  known-differences.md; some are numbers given to a plugin command whose parameter types in the
-  extracted table don't match (`AuxVarSetFlt "*_EMReloadJump" 0` in Enhanced Movement). Not yet
-  sorted out.
+- **unknown object:** a name with no matching record. Most are forms from the pre-order packs
+  (`VPreorderCaravan` in CaravanPack.esm and the others). The packs add their records to
+  FalloutNV.esm's FormID space without being masters of the plugin; the GECK had them loaded,
+  geckcmp loads only a plugin's masters. The rest look like stale records, as in
+  known-differences.md.
 - **`.` in expression:** a quest variable as a command's argument inside `if`
   (`if IsKeyPressed EMLean.iLeanLeftKey`).
 - **bytecode differs:** compiles, but to different bytecode. Not yet investigated; some are
@@ -76,6 +77,8 @@ from the Steam masters in known-differences.md.
   declaration order, and the game finds them by index.
 - `Continue` and `Break` in `while` and `foreach` loops.
 - A comma after the function in `Call` (`Call Fn, 20, 20`).
+- xNVSE double parameters (type 0x2C), written like a float. JIP's `AuxVarSetFlt` takes one;
+  a number there was read as an object name.
 - Typed parameters in a function header (`Begin Function {ref rActor, int iCount}`) declare
   the ones not declared yet.
 - FormIDs written in hex: bare with 6 to 8 digits (`... 0010AF14`), or quoted with any number
