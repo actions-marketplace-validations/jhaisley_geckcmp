@@ -1,0 +1,433 @@
+//! xNVSE extensions: `let`, `while`/`foreach`/`loop`, `call`, user-defined functions, and the
+//! xNVSE expression format used by them and by commands with expression-style arguments.
+//!
+//! xNVSE expressions are postfix token streams: numbers as `B`/`I`/`L` (u8/u16/u32) or `Z`
+//! (f64), strings `S` + u16 length + bytes, forms `R` / globals `G` + u16 reference index,
+//! variables `V` + type + u16 reference index (0 = local) + u16 variable index, commands `X` +
+//! u16 calling reference + u16 opcode + u16 argument length + arguments, and operators as their
+//! one-byte type. See `docs/format-notes.md`.
+
+use crate::env::FormKind;
+use crate::lexer::Tok;
+use crate::{len16, push_u16, Compiler, RefEntry, VarKind, R};
+use geckcmp_tables::{Command, ParseKind};
+
+/// Binary operators: (text, operator type, precedence, right-associative).
+const BINARY: &[(&str, u8, u8, bool)] = &[
+    (":=", 0, 2, true),
+    ("<-", 26, 2, false),
+    ("+=", 28, 2, true),
+    ("*=", 29, 2, true),
+    ("/=", 30, 2, true),
+    ("-=", 32, 2, true),
+    ("::", 36, 3, false),
+    ("||", 1, 5, false),
+    ("&&", 2, 7, false),
+    (":", 3, 9, false),
+    ("==", 4, 13, false),
+    ("!=", 5, 13, false),
+    (">", 6, 15, false),
+    ("<", 7, 15, false),
+    (">=", 8, 15, false),
+    ("<=", 9, 15, false),
+    ("|", 10, 16, false),
+    ("&", 11, 17, false),
+    ("<<", 12, 18, false),
+    (">>", 13, 18, false),
+    ("+", 14, 19, false),
+    ("-", 15, 19, false),
+    ("*", 16, 21, false),
+    ("/", 17, 21, false),
+    ("%", 18, 21, false),
+    ("^", 19, 23, false),
+    ("->", 35, 90, false),
+];
+
+/// Unary prefix operators: (text, operator type).
+const UNARY: &[(&str, u8)] = &[
+    ("-", 20),
+    ("!", 21),
+    ("$", 27),
+    ("#", 33),
+    ("*", 34),
+    ("&", 37),
+];
+
+const OP_INDEX: u8 = 24; // `[`
+const OP_DOT: u8 = 40; // `.`
+
+/// Precedence above `:=`, `<-` and the compound assignments: one command argument.
+const ARG_PREC: u8 = 3;
+
+fn binary(tok: Option<&Tok>) -> Option<(u8, u8, bool)> {
+    match tok {
+        Some(Tok::Op(o)) => BINARY.iter().find(|b| b.0 == o).map(|b| (b.1, b.2, b.3)),
+        _ => None,
+    }
+}
+
+/// Does this token start an operand?
+fn starts_operand(tok: Option<&Tok>) -> bool {
+    match tok {
+        Some(Tok::Ident(_) | Tok::Num(_) | Tok::Str(_)) => true,
+        Some(Tok::Op(o)) => o == "(" || UNARY.iter().any(|u| u.0 == o),
+        None => false,
+    }
+}
+
+fn number(text: &str) -> R<Vec<u8>> {
+    let v: f64 = text.parse().map_err(|_| format!("bad number {text}"))?;
+    let mut out = Vec::new();
+    if v.floor() != v || v < 0.0 || v > u32::MAX as f64 {
+        out.push(b'Z');
+        out.extend_from_slice(&v.to_le_bytes());
+    } else if v < 256.0 {
+        out.push(b'B');
+        out.push(v as u8);
+    } else if v < 65536.0 {
+        out.push(b'I');
+        push_u16(&mut out, v as u16);
+    } else {
+        out.push(b'L');
+        out.extend_from_slice(&(v as u32).to_le_bytes());
+    }
+    Ok(out)
+}
+
+/// Prefix an argument with its length (the length counts its own two bytes).
+fn sized(arg: Vec<u8>) -> R<Vec<u8>> {
+    let mut out = Vec::new();
+    push_u16(&mut out, len16(arg.len() + 2)?);
+    out.extend(arg);
+    Ok(out)
+}
+
+impl Compiler<'_> {
+    /// `let <expression>`: opcode 0x1539, version 1, expression length, tokens.
+    pub(crate) fn let_statement(&mut self, t: &[Tok]) -> R<()> {
+        let cmd = self.nvse_command("let")?;
+        let mut pos = 0;
+        let expr = self.nv_expr(t, &mut pos, 0)?;
+        if pos != t.len() {
+            return Err(format!("unexpected {} after let expression", t[pos].text()));
+        }
+        let mut p = vec![1];
+        // the expression length counts its own two bytes
+        push_u16(&mut p, len16(expr.len() + 2)?);
+        p.extend(expr);
+        self.emit(opcode(&cmd)?, &p)
+    }
+
+    /// `while`/`foreach`: opcode, u32 jump target (patched at `loop`), version 1, expression.
+    pub(crate) fn loop_start(&mut self, head: &str, t: &[Tok]) -> R<()> {
+        let cmd = self.nvse_command(head)?;
+        let mut pos = 0;
+        let expr = self.nv_expr(t, &mut pos, 0)?;
+        if pos != t.len() {
+            return Err(format!("unexpected {} after {head}", t[pos].text()));
+        }
+        let mut p = vec![0, 0, 0, 0, 1];
+        // the expression length counts its own two bytes
+        push_u16(&mut p, len16(expr.len() + 2)?);
+        p.extend(expr);
+        self.loops.push(self.out.code.len() + 4);
+        self.emit(opcode(&cmd)?, &p)
+    }
+
+    /// `loop`: closes the innermost while/foreach; its jump target is the offset after `loop`.
+    pub(crate) fn loop_end(&mut self) -> R<()> {
+        let cmd = self.nvse_command("loop")?;
+        self.emit(opcode(&cmd)?, &[])?;
+        let field = self.loops.pop().ok_or("loop without while or foreach")?;
+        let target = u32::try_from(self.out.code.len()).map_err(|e| e.to_string())?;
+        self.out.code[field..field + 4].copy_from_slice(&target.to_le_bytes());
+        Ok(())
+    }
+
+    fn nvse_command(&self, name: &str) -> R<Command> {
+        self.env
+            .command(name)
+            .cloned()
+            .ok_or_else(|| format!("{name} needs xNVSE (run `geckcmp extract --live`)"))
+    }
+
+    /// `Begin Function {a, b}`: version 1, parameter count, (variable index u16, xNVSE type)
+    /// for each, then the count of array parameters (always 0).
+    pub(crate) fn function_params(&mut self, t: &[Tok]) -> R<Vec<u8>> {
+        let mut names = Vec::new();
+        for tok in t {
+            match tok {
+                Tok::Ident(n) => names.push(n.clone()),
+                Tok::Op(o) if o == "{" || o == "}" || o == "," => {}
+                other => {
+                    return Err(format!(
+                        "unexpected {} in function parameters",
+                        other.text()
+                    ))
+                }
+            }
+        }
+        let mut p = vec![1, u8::try_from(names.len()).map_err(|e| e.to_string())?];
+        for n in names {
+            let v = self
+                .var(&n)
+                .ok_or_else(|| format!("function parameter {n} is not declared"))?;
+            push_u16(&mut p, len16(v.index as usize)?);
+            p.push(v.kind.nvse_type());
+        }
+        p.push(0);
+        Ok(p)
+    }
+
+    /// Precedence climbing over xNVSE operators; output is postfix.
+    pub(crate) fn nv_expr(&mut self, t: &[Tok], pos: &mut usize, min: u8) -> R<Vec<u8>> {
+        let mut out = self.nv_unary(t, pos)?;
+        while let Some((op, prec, right)) = binary(t.get(*pos)) {
+            if prec < min {
+                break;
+            }
+            *pos += 1;
+            let rhs = self.nv_expr(t, pos, if right { prec } else { prec + 1 })?;
+            out.extend(rhs);
+            out.push(op);
+        }
+        Ok(out)
+    }
+
+    fn nv_unary(&mut self, t: &[Tok], pos: &mut usize) -> R<Vec<u8>> {
+        if let Some(Tok::Op(o)) = t.get(*pos) {
+            if let Some(u) = UNARY.iter().find(|u| u.0 == o) {
+                *pos += 1;
+                let mut out = self.nv_unary(t, pos)?;
+                out.push(u.1);
+                return Ok(out);
+            }
+        }
+        let mut out = self.nv_primary(t, pos)?;
+        loop {
+            if t.get(*pos).is_some_and(|x| x.is_op("[")) {
+                // postfix indexing: a[b]
+                *pos += 1;
+                out.extend(self.nv_expr(t, pos, 0)?);
+                if !t.get(*pos).is_some_and(|x| x.is_op("]")) {
+                    return Err("missing ]".into());
+                }
+                *pos += 1;
+                out.push(OP_INDEX);
+            } else if t.get(*pos).is_some_and(|x| x.is_op(".")) {
+                // a command called on the value just computed: GetSelf.GetBaseObject
+                let member = t.get(*pos + 1).and_then(Tok::ident).unwrap_or_default();
+                let Some(cmd) = self.env.command(member).cloned() else {
+                    break;
+                };
+                *pos += 2;
+                out.extend(self.nv_stack_call(&cmd, t, pos)?);
+            } else {
+                break;
+            }
+        }
+        Ok(out)
+    }
+
+    fn nv_var(&self, kind: VarKind, reference: u16, index: u32) -> R<Vec<u8>> {
+        let mut out = vec![b'V', kind.nvse_type()];
+        push_u16(&mut out, reference);
+        push_u16(&mut out, len16(index as usize)?);
+        Ok(out)
+    }
+
+    fn nv_primary(&mut self, t: &[Tok], pos: &mut usize) -> R<Vec<u8>> {
+        let tok = t.get(*pos).ok_or("expression ends early")?.clone();
+        *pos += 1;
+        match &tok {
+            Tok::Num(n) => number(n),
+            Tok::Str(s) => {
+                let mut out = vec![b'S'];
+                push_u16(&mut out, len16(s.len())?);
+                out.extend(s.bytes());
+                Ok(out)
+            }
+            Tok::Op(o) if o == "(" => {
+                let out = self.nv_expr(t, pos, 0)?;
+                if !t.get(*pos).is_some_and(|x| x.is_op(")")) {
+                    return Err("missing )".into());
+                }
+                *pos += 1;
+                Ok(out)
+            }
+            Tok::Ident(name) => {
+                let is_object = self.var(name).is_some() || self.env.form(name).is_some();
+                if !is_object {
+                    if let Some(cmd) = self.env.command(name).cloned() {
+                        // a command; a following `.Cmd` is handled as a call on its result
+                        return self.nv_call(&cmd, 0, t, pos);
+                    }
+                }
+                if t.get(*pos).is_some_and(|x| x.is_op(".")) {
+                    let member = t
+                        .get(*pos + 1)
+                        .and_then(Tok::ident)
+                        .ok_or("expected a name after .")?
+                        .to_string();
+                    *pos += 2;
+                    if let Some(cmd) = self.env.command(&member).cloned() {
+                        let r = self.ref_for(name)?;
+                        return self.nv_call(&cmd, r, t, pos);
+                    }
+                    let (r, v) = self.remote(name, &member)?;
+                    return self.nv_var(v.kind, r, v.index);
+                }
+                if let Some(v) = self.var(name).cloned() {
+                    return self.nv_var(v.kind, 0, v.index);
+                }
+                if let Some(cmd) = self.env.command(name).cloned() {
+                    return self.nv_call(&cmd, 0, t, pos);
+                }
+                if let Some(f) = self.env.form(name) {
+                    // like vanilla `Z`, a bare form takes the last of duplicate list entries
+                    let r =
+                        self.reference_at(RefEntry::Form(f.form_id), f.kind != FormKind::Global)?;
+                    let mut out = vec![if f.kind == FormKind::Global {
+                        b'G'
+                    } else {
+                        b'R'
+                    }];
+                    push_u16(&mut out, r);
+                    return Ok(out);
+                }
+                Err(format!("unknown name {name}"))
+            }
+            other => Err(format!("unexpected {} in expression", other.text())),
+        }
+    }
+
+    /// A command inside an xNVSE expression: `X` + calling reference + opcode + arguments.
+    fn nv_call(&mut self, cmd: &Command, reference: u16, t: &[Tok], pos: &mut usize) -> R<Vec<u8>> {
+        let args = self.command_args_at(cmd, t, pos, true)?;
+        let mut out = vec![b'X'];
+        push_u16(&mut out, reference);
+        push_u16(&mut out, opcode(cmd)?);
+        // the argument length counts its own two bytes
+        push_u16(&mut out, len16(args.len() + 2)?);
+        out.extend(args);
+        Ok(out)
+    }
+
+    /// `a.Cmd` where `a` is a value on the stack: `x` + calling reference 0 + opcode + arguments,
+    /// then the dot operator.
+    fn nv_stack_call(&mut self, cmd: &Command, t: &[Tok], pos: &mut usize) -> R<Vec<u8>> {
+        let mut out = self.nv_call(cmd, 0, t, pos)?;
+        out[0] = b'x';
+        out.push(OP_DOT);
+        Ok(out)
+    }
+
+    /// Compile a command's arguments starting at `pos`, consuming what they use. `nvse` says
+    /// whether the surrounding expression is an xNVSE one (where `,` `)` `]` end arguments).
+    pub(crate) fn command_args_at(
+        &mut self,
+        cmd: &Command,
+        t: &[Tok],
+        pos: &mut usize,
+        nvse: bool,
+    ) -> R<Vec<u8>> {
+        match &cmd.parse {
+            ParseKind::Expression => self.expression_args(cmd, t, pos),
+            ParseKind::Special(s) if s.eq_ignore_ascii_case("call") => self.call_args(t, pos),
+            _ => {
+                // standard arguments: one token each (or obj.var), up to the parameter count
+                let mut flat: Vec<Tok> = Vec::new();
+                let mut n = 0;
+                while n < cmd.params.len() {
+                    match t.get(*pos) {
+                        Some(Tok::Ident(_)) if t.get(*pos + 1).is_some_and(|x| x.is_op(".")) => {
+                            flat.extend_from_slice(&t[*pos..(*pos + 3).min(t.len())]);
+                            *pos += 3;
+                        }
+                        Some(Tok::Ident(_) | Tok::Num(_) | Tok::Str(_)) => {
+                            flat.push(t[*pos].clone());
+                            *pos += 1;
+                        }
+                        Some(Tok::Op(o)) if o == "(" => {
+                            let end = matching_paren(t, *pos)?;
+                            flat.extend_from_slice(&t[*pos..=end]);
+                            *pos = end + 1;
+                        }
+                        Some(Tok::Op(o))
+                            if o == "-" && matches!(t.get(*pos + 1), Some(Tok::Num(_))) =>
+                        {
+                            flat.extend_from_slice(&t[*pos..*pos + 2]);
+                            *pos += 2;
+                        }
+                        _ => break,
+                    }
+                    n += 1;
+                    if nvse && t.get(*pos).is_some_and(|x| x.is_op(",")) {
+                        *pos += 1;
+                    }
+                    flat.push(Tok::Op(",".into()));
+                }
+                if nvse && cmd.params.is_empty() {
+                    // inside xNVSE expressions the count is written even with no parameters
+                    return Ok(vec![0, 0]);
+                }
+                self.arguments(cmd, &flat)
+            }
+        }
+    }
+
+    /// Expression-style arguments: u8 count, then each argument as a sized xNVSE expression.
+    fn expression_args(&mut self, cmd: &Command, t: &[Tok], pos: &mut usize) -> R<Vec<u8>> {
+        let mut args = Vec::new();
+        while args.len() < cmd.params.len() && starts_operand(t.get(*pos)) {
+            args.push(sized(self.nv_expr(t, pos, ARG_PREC)?)?);
+            if t.get(*pos).is_some_and(|x| x.is_op(",")) {
+                *pos += 1;
+            }
+        }
+        let mut out = vec![u8::try_from(args.len()).map_err(|e| e.to_string())?];
+        for a in args {
+            out.extend(a);
+        }
+        Ok(out)
+    }
+
+    /// `call Fn a b`: one sized argument (the function), then u8 count + sized arguments.
+    fn call_args(&mut self, t: &[Tok], pos: &mut usize) -> R<Vec<u8>> {
+        let func = sized(self.nv_expr(t, pos, ARG_PREC)?)?;
+        let mut args = Vec::new();
+        while starts_operand(t.get(*pos)) {
+            args.push(sized(self.nv_expr(t, pos, ARG_PREC)?)?);
+            if t.get(*pos).is_some_and(|x| x.is_op(",")) {
+                *pos += 1;
+            }
+        }
+        let mut out = vec![1];
+        out.extend(func);
+        out.push(u8::try_from(args.len()).map_err(|e| e.to_string())?);
+        for a in args {
+            out.extend(a);
+        }
+        Ok(out)
+    }
+}
+
+fn opcode(cmd: &Command) -> R<u16> {
+    u16::try_from(cmd.opcode).map_err(|e| e.to_string())
+}
+
+/// Index of the `)` matching the `(` at `open`.
+pub(crate) fn matching_paren(t: &[Tok], open: usize) -> R<usize> {
+    let mut depth = 0;
+    for (i, tok) in t.iter().enumerate().skip(open) {
+        if tok.is_op("(") {
+            depth += 1;
+        } else if tok.is_op(")") {
+            depth -= 1;
+            if depth == 0 {
+                return Ok(i);
+            }
+        }
+    }
+    Err("missing )".into())
+}

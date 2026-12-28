@@ -88,7 +88,7 @@ impl<'a> Project<'a> {
 /// Variables of a script record (SLSD + SCVR pairs).
 pub fn record_vars(rec: &geckcmp_esp::Record) -> Option<Vec<Var>> {
     let subs = rec.subrecords().ok()?;
-    let mut vars = Vec::new();
+    let mut vars: Vec<Var> = Vec::new();
     let mut pending: Option<(u32, u8)> = None;
     for s in subs {
         match &s.sig {
@@ -111,7 +111,29 @@ pub fn record_vars(rec: &geckcmp_esp::Record) -> Option<Vec<Var>> {
             _ => {}
         }
     }
+    // SLSD only says integer or not; the declarations in the source give the full kind
+    if let Some(src) = subs_text(rec) {
+        for line in src.lines() {
+            let mut words = crate::lexer::strip_comment(line).split_whitespace();
+            if let (Some(kw), Some(name)) = (words.next(), words.next()) {
+                if let Some(kind) = VarKind::from_keyword(kw) {
+                    for v in vars
+                        .iter_mut()
+                        .filter(|v| v.name.eq_ignore_ascii_case(name))
+                    {
+                        v.kind = kind;
+                    }
+                }
+            }
+        }
+    }
     Some(vars)
+}
+
+fn subs_text(rec: &geckcmp_esp::Record) -> Option<String> {
+    let subs = rec.subrecords().ok()?;
+    let s = subs.iter().find(|s| &s.sig == b"SCTX")?;
+    Some(s.data.iter().map(|&b| b as char).collect())
 }
 
 impl Env for Project<'_> {

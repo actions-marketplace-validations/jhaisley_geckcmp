@@ -251,7 +251,10 @@ pub fn extract_geck(path: impl AsRef<Path>) -> Result<Tables> {
 
 /// Parameter types whose arguments are names stored as an index, with a few known entries used
 /// to find each name table in Geck.exe: (index, name).
-const ENUM_SEEDS: &[(u32, &str, &[(usize, &str)])] = &[
+/// (parameter type, what it names, known (index, name) entries)
+type EnumSeed = (u32, &'static str, &'static [(usize, &'static str)]);
+
+const ENUM_SEEDS: &[EnumSeed] = &[
     (
         0x05,
         "actor value",

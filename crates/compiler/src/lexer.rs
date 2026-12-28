@@ -119,6 +119,7 @@ pub fn tokenize(line: &str) -> Result<Vec<Tok>, String> {
         let two: String = chars[i..(i + 2).min(chars.len())].iter().collect();
         if [
             "==", "!=", "<=", ">=", "&&", "||", ":=", "+=", "-=", "*=", "/=", "<<", ">>", "::",
+            "<-", "->",
         ]
         .contains(&two.as_str())
         {

@@ -4,7 +4,7 @@ A standalone compiler for Fallout: New Vegas scripts written in native GECK synt
 xNVSE extensions (`let`, arrays, `while` loops, user-defined functions, `call`). It writes the
 compiled script records straight into a plugin, so a build needs no GECK and no clicking.
 
-**Status:** early development. Plugin reading/writing and table extraction work; the compiler does not exist yet.
+**Status:** the compiler reproduces the GECK byte for byte on 2,570 of the 2,576 scripts in `FalloutNV.esm` (see [docs/known-differences.md](docs/known-differences.md)) and on all 35 scripts of a real xNVSE mod that uses `let`, arrays, loops, user-defined functions and `call`. Writing compiled scripts into a plugin (`geckcmp compile`) is next.
 
 ## How it is checked
 

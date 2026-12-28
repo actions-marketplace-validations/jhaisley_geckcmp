@@ -70,3 +70,30 @@ Postfix order, each token preceded by a space (`0x20`), parentheses removed:
 Variable indices are not derived from the source alone: the GECK keeps a variable's index across
 edits (save games depend on it) and gives new variables the next free index. geckcmp therefore
 reuses the indices in the script record it replaces and numbers only new variables.
+
+## xNVSE extensions, as observed
+
+- `let <expr>`: opcode 0x1539, then version byte 1, expression length u16 (counting its own two
+  bytes), then xNVSE tokens in postfix order; `:=` is operator 0 (right-associative).
+- `while <expr>` (0x153B) / `foreach <expr>` (0x153D): u32 jump target, version 1, sized
+  expression. The jump target is the absolute bytecode offset just after the matching `loop`
+  (0x153C, no payload). `foreach` uses the `<-` operator (26).
+- `Begin Function {a, b}`: block type 0x0D; after the block length: version 1, parameter count,
+  then per parameter its variable index u16 and xNVSE type (0 float, 1 int, 2 string, 3 array,
+  4 ref), then a 0 byte (the count of array parameters, always 0 in current xNVSE).
+- xNVSE tokens: numbers `B` u8 / `I` u16 / `L` u32 for whole numbers, else `Z` + f64 (negatives
+  use the negation operator 20); strings `S` + u16 length + bytes; forms `R` / globals `G` + u16
+  reference index; variables `V` + type + u16 reference index (0 = local) + u16 variable index;
+  commands `X` + u16 calling reference + u16 opcode + u16 argument length (counting itself) +
+  arguments; a command called on the value on the stack (`a.Cmd`) is `x`, followed by operator
+  40 (`.`); operators are their one-byte type (`[` is 24, `::` is 36).
+- Expression-style arguments (`ar_*`, `eval`, `SetFunctionValue`...): u8 count, then each
+  argument as a u16 length (counting itself) + tokens. `call Fn a b`: count 1 + the sized
+  function expression, then u8 count + sized arguments.
+- Standard arguments to xNVSE-parsed commands use the vanilla format; inside xNVSE expressions
+  the u16 argument count is written even when the command has no parameters. A parenthesized
+  argument is an inline expression: `FF FF`, then a sized xNVSE expression.
+- `%r` in an xNVSE format string compiles to a newline.
+- In vanilla `if`/`set` expressions, a command with expression-style arguments (e.g. `eval`)
+  still writes them in the xNVSE format.
+- xNVSE operator precedence is the conventional one (`&&` above `||`), unlike vanilla.

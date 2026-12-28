@@ -6,6 +6,7 @@
 
 pub mod env;
 pub mod lexer;
+mod nvse;
 pub mod verify;
 
 use env::{Env, FormKind};
@@ -17,15 +18,42 @@ pub enum VarKind {
     Int,
     Float,
     Ref,
+    /// xNVSE `array_var`
+    Array,
+    /// xNVSE `string_var`
+    String,
 }
 
 impl VarKind {
-    /// The expression/argument code for a variable of this kind.
+    /// The vanilla expression/argument code for a variable of this kind.
     pub fn code(self) -> u8 {
         match self {
             VarKind::Int => b's',
-            VarKind::Float | VarKind::Ref => b'f',
+            _ => b'f',
         }
+    }
+
+    /// The xNVSE variable type (in `V` tokens and function parameter lists).
+    pub fn nvse_type(self) -> u8 {
+        match self {
+            VarKind::Float => 0,
+            VarKind::Int => 1,
+            VarKind::String => 2,
+            VarKind::Array => 3,
+            VarKind::Ref => 4,
+        }
+    }
+
+    /// The kind a declaration keyword introduces.
+    pub fn from_keyword(word: &str) -> Option<Self> {
+        Some(match word.to_ascii_lowercase().as_str() {
+            "short" | "int" | "long" => VarKind::Int,
+            "float" => VarKind::Float,
+            "ref" | "reference" => VarKind::Ref,
+            "array_var" => VarKind::Array,
+            "string_var" => VarKind::String,
+            _ => return None,
+        })
     }
 }
 
@@ -97,6 +125,8 @@ struct Compiler<'a> {
     /// Open Begin blocks: (offset of the block length field, offset just after Begin).
     blocks: Vec<(usize, usize)>,
     ifs: Vec<IfFrame>,
+    /// Open while/foreach loops: offset of the jump field to patch at `loop`.
+    loops: Vec<usize>,
     /// Reference entries the code actually uses.
     used: std::collections::HashSet<RefEntry>,
 }
@@ -120,6 +150,7 @@ pub fn compile(source: &str, env: &dyn Env, prior: &Prior) -> Result<Compiled, E
         stmts: 0,
         blocks: Vec::new(),
         ifs: Vec::new(),
+        loops: Vec::new(),
         used: Default::default(),
     };
     for (n, line) in source.lines().enumerate() {
@@ -247,9 +278,12 @@ impl Compiler<'_> {
         let head = t[0].text().to_ascii_lowercase();
         match head.as_str() {
             "scn" | "scriptname" => self.emit(0x1D, &[]),
-            "short" | "int" | "long" => self.declare(name_of(t)?, VarKind::Int),
-            "float" => self.declare(name_of(t)?, VarKind::Float),
-            "ref" | "reference" => self.declare(name_of(t)?, VarKind::Ref),
+            w if VarKind::from_keyword(w).is_some() => {
+                self.declare(name_of(t)?, VarKind::from_keyword(w).unwrap())
+            }
+            "let" => self.let_statement(&t[1..]),
+            "while" | "foreach" => self.loop_start(&head, &t[1..]),
+            "loop" => self.loop_end(),
             "begin" => self.begin(&t[1..]),
             "end" => {
                 self.emit(0x11, &[])?;
@@ -321,7 +355,11 @@ impl Compiler<'_> {
             u16::try_from(block.opcode).map_err(|e| e.to_string())?,
         );
         p.extend_from_slice(&[0; 4]); // block length, patched at End
-        p.extend(self.arguments(&block, &t[1..])?);
+        if block.name.eq_ignore_ascii_case("Function") {
+            p.extend(self.function_params(&t[1..])?);
+        } else {
+            p.extend(self.arguments(&block, &t[1..])?);
+        }
         // statement header (4 bytes) + event code (2) = where the length field starts
         let field = self.out.code.len() + 4 + 2;
         self.emit(0x10, &p)?;
@@ -365,6 +403,24 @@ impl Compiler<'_> {
         }
     }
 
+    /// The reference index of `obj` and its script's variable `var`.
+    fn remote(&mut self, obj: &str, var: &str) -> R<(u16, Var)> {
+        let form = self
+            .env
+            .form(obj)
+            .ok_or_else(|| format!("unknown object {obj}"))?;
+        let vars = self
+            .env
+            .script_vars(form.form_id)
+            .ok_or_else(|| format!("{obj} has no script"))?;
+        let v = vars
+            .into_iter()
+            .find(|v| v.name.eq_ignore_ascii_case(var))
+            .ok_or_else(|| format!("{obj} has no variable {var}"))?;
+        let r = self.reference(RefEntry::Form(form.form_id))?;
+        Ok((r, v))
+    }
+
     /// `r` + reference index + variable code + index, for `obj.var`.
     fn remote_var(&mut self, obj: &str, var: &str) -> R<Vec<u8>> {
         let form = self
@@ -398,7 +454,22 @@ impl Compiler<'_> {
             .command(name)
             .ok_or_else(|| format!("unknown command {name}"))?
             .clone();
-        let args = self.arguments(&cmd, &rest[1..])?;
+        let args = if matches!(&cmd.parse, ParseKind::Expression)
+            || matches!(&cmd.parse, ParseKind::Special(s) if s.eq_ignore_ascii_case("call"))
+        {
+            let mut pos = 1;
+            let a = self.command_args_at(&cmd, rest, &mut pos, false)?;
+            if pos != rest.len() {
+                return Err(format!(
+                    "unexpected {} in {} arguments",
+                    rest[pos].text(),
+                    cmd.name
+                ));
+            }
+            a
+        } else {
+            self.arguments(&cmd, &rest[1..])?
+        };
         if let Some(r) = prefix {
             push_u16(&mut self.out.code, 0x1C);
             push_u16(&mut self.out.code, r);
@@ -419,9 +490,19 @@ impl Compiler<'_> {
     /// Encode a command's (or block's) arguments: count + each argument, or nothing when the
     /// command takes no parameters at all.
     fn arguments(&mut self, cmd: &Command, t: &[Tok]) -> R<Vec<u8>> {
-        let args = split_args(t)?;
+        let mut args = split_args(t)?;
+        if cmd.parse == ParseKind::Nvse {
+            // xNVSE format strings: %r becomes a newline when compiled
+            for a in &mut args {
+                for tok in a.iter_mut() {
+                    if let Tok::Str(s) = tok {
+                        *s = s.replace("%r", "\n");
+                    }
+                }
+            }
+        }
         match &cmd.parse {
-            ParseKind::Vanilla => {}
+            ParseKind::Vanilla | ParseKind::Nvse => {}
             ParseKind::Special(s) if s == "ShowMessage" || s == "ShowWarning" => {
                 return self.message_arguments(cmd, &args);
             }
@@ -495,6 +576,15 @@ impl Compiler<'_> {
     }
 
     fn argument(&mut self, type_id: u32, arg: &[Tok]) -> R<Vec<u8>> {
+        if arg.first().is_some_and(|x| x.is_op("(")) && type_id != 0x00 {
+            // xNVSE: a parenthesized argument is an inline expression, marked 0xFFFF
+            let mut pos = 0;
+            let expr = self.nv_expr(arg, &mut pos, 0)?;
+            let mut p = vec![0xFF, 0xFF];
+            push_u16(&mut p, len16(expr.len() + 2)?);
+            p.extend(expr);
+            return Ok(p);
+        }
         if let [Tok::Ident(obj), dot, Tok::Ident(var)] = arg {
             if dot.is_op(".") && type_id != 0x00 {
                 return self.remote_var(obj, var);
@@ -661,12 +751,28 @@ impl Compiler<'_> {
     /// A function call inside an expression: `X` + opcode + argument length + arguments.
     /// Arguments are taken greedily, one token each, up to the command's parameter count.
     fn call(&mut self, cmd: &Command, t: &[Tok], pos: &mut usize, out: &mut Vec<u8>) -> R<()> {
+        if matches!(&cmd.parse, ParseKind::Expression)
+            || matches!(&cmd.parse, ParseKind::Special(s) if s.eq_ignore_ascii_case("call"))
+        {
+            // e.g. `if eval (a == b)`: xNVSE arguments inside a vanilla expression
+            let a = self.command_args_at(cmd, t, pos, false)?;
+            out.push(b'X');
+            push_u16(out, u16::try_from(cmd.opcode).map_err(|e| e.to_string())?);
+            push_u16(out, len16(a.len())?);
+            out.extend(a);
+            return Ok(());
+        }
         let mut args: Vec<&[Tok]> = Vec::new();
         while args.len() < cmd.params.len() {
             match t.get(*pos) {
                 Some(Tok::Ident(_)) | Some(Tok::Num(_)) | Some(Tok::Str(_)) => {
                     args.push(&t[*pos..*pos + 1]);
                     *pos += 1;
+                }
+                Some(Tok::Op(o)) if o == "(" && cmd.parse == ParseKind::Nvse => {
+                    let end = nvse::matching_paren(t, *pos)?;
+                    args.push(&t[*pos..=end]);
+                    *pos = end + 1;
                 }
                 _ => break,
             }
@@ -704,6 +810,11 @@ fn split_args(t: &[Tok]) -> R<Vec<Vec<Tok>>> {
     while i < t.len() {
         match &t[i] {
             Tok::Op(o) if o == "," => i += 1,
+            Tok::Op(o) if o == "(" => {
+                let end = nvse::matching_paren(t, i)?;
+                args.push(t[i..=end].to_vec());
+                i = end + 1;
+            }
             Tok::Op(o) if o == "-" && matches!(t.get(i + 1), Some(Tok::Num(_))) => {
                 args.push(vec![t[i].clone(), t[i + 1].clone()]);
                 i += 2;
