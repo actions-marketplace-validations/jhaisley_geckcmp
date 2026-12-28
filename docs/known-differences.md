@@ -11,6 +11,28 @@ Fixed since the first release: `GetPCMiscStat "Times Addicted"` (misc-stat names
 Geck.exe), a bare expression after a command that takes no parameters, a line of backticks, and
 the `player`/`PlayerREF` duplicate in VHDKimballSpeechSCRIPT (see below).
 
+## DLC masters
+
+| Master | Identical |
+|---|---|
+| DeadMoney.esm | 344 / 347 |
+| HonestHearts.esm | 237 / 239 |
+| OldWorldBlues.esm | 275 / 278 |
+| LonesomeRoad.esm | 241 / 242 |
+| GunRunnersArsenal.esm | 28 / 28 |
+
+| Master | Script | Cause | Status |
+|---|---|---|---|
+| DeadMoney.esm | NVDLC01KitchenGasDamageTriggerSCRIPT | The reference list holds the player twice. `player.` uses the second entry and `PlayerREF.` the first, the opposite of VHDKimballSpeechSCRIPT, so the `PlayerREF`-takes-the-last rule is wrong. The GECK seems to label each entry with the spelling that created it; the labels are not saved. | to do |
+| DeadMoney.esm | NVDLC01GlobalToxicDamageSCRIPT | Same as above: `PlayerREF` uses entry 1, `Player` entry 2. | to do |
+| DeadMoney.esm | NVDLC01HoloCasinoCodeHolderSCRIPT | Line 95 names `HologramStopPackage`; no record has that editor ID (the package is `NVDLC01HologramStopPackage`). Stale: the GECK would reject the source. | can't reproduce |
+| HonestHearts.esm | NVDLC02MQ05CodeHolderSCRIPT | Line 23 names `NVDLC02SorrowMQ05REF`, which no longer exists, and the source was edited after the last compile: the bytecode still has an `if (Player.GetDistance ...)` that the source now comments out. | can't reproduce |
+| HonestHearts.esm | NVDLC02JoshuaGrahamLeaveForceGreetTriggerSCRIPTDUPLICATE000 | A duplicated record. Its source names `NVDLC02JoshuaGrahamLeaveForceGreetPACKAGE` (0100F8C5), but its bytecode uses the copy made with it, `...PACKAGEDUPLICATE000` (0100F903): duplication remapped the references without recompiling the source. | can't reproduce |
+| OldWorldBlues.esm | NVDLC03SinkMainComputerSCRIPT | `ShowMessage NVDLC03HQBuddyUnlockMSG:`, a colon typed for `;`. | to do |
+| OldWorldBlues.esm | NVDLC03SinkNukaColaMachineSCRIPT | `ShowMessage NVDLC03SinkNukaColaMachineMsg`: the message was renamed to `NVDLC03HQNukaColaMachineMsg` after the last compile (the reference list holds it). | can't reproduce |
+| OldWorldBlues.esm | NVDLC03StealthSuitISFXSCRIPT | Compiled by an older GECK. Its `GetInCharGen` is opcode 0x127C; in the final Geck.exe (and the game) `GetInCharGen` is 0x127F and 0x127C is `PrintTrackedCells`, so the shipped script calls the wrong command. | can't reproduce |
+| LonesomeRoad.esm | NVDLC04TunnelDeathclawRushTriggerSCRIPT | Sets `...REF.bRetreat` on six tunnelers as variable 8. NVDLC04TunnelerSCRIPT was edited after this script was last compiled: `bRetreat` is now 9 and 8 is `fTimer`, so the shipped script sets the wrong variable. | can't reproduce |
+
 ## GECK behaviors geckcmp reproduces
 
 - Variable indices and the reference list are kept from the record being replaced (they encode
