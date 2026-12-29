@@ -88,8 +88,9 @@ source; nothing from it is copied into this repository.
 
 ## GitHub Action
 
-geckcmp can run in a mod's CI on Linux or Windows. The runner needs two things made from your
-own copy of the game:
+geckcmp can run in a mod's CI on Linux or Windows, as the
+[geckcmp action](https://github.com/marketplace/actions/geckcmp) on the GitHub Marketplace. The
+runner needs two things made from your own copy of the game:
 
 - the command tables, from `geckcmp extract` (`extract --live`, for xNVSE and plugin commands,
   needs Windows and a running GECK);
