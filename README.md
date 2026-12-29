@@ -1,5 +1,7 @@
 # geckcmp
 
+![Static Badge](https://img.shields.io/badge/built_with-geckcmp-darkorange?style=for-the-badge&link=https%3A%2F%2Fgithub.com%2Fjhaisley%2Fgeckcmp)
+
 A standalone compiler for Fallout: New Vegas scripts written in native GECK syntax, including the
 xNVSE extensions (`let`, arrays, `while` loops, user-defined functions, `call`). It writes the
 compiled script records straight into a plugin, so a build needs no GECK and no clicking.
