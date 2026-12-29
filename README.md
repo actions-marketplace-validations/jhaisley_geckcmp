@@ -1,6 +1,9 @@
 # geckcmp
 
-![Static Badge](https://img.shields.io/badge/built_with-geckcmp-darkorange?style=for-the-badge&link=https%3A%2F%2Fgithub.com%2Fjhaisley%2Fgeckcmp)
+[![Built with geckcmp](https://img.shields.io/badge/built_with-geckcmp-darkorange?style=for-the-badge)](https://github.com/jhaisley/geckcmp)
+[![CI](https://img.shields.io/github/actions/workflow/status/jhaisley/geckcmp/ci.yml?branch=main&style=for-the-badge&label=CI)](https://github.com/jhaisley/geckcmp/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/jhaisley/geckcmp?style=for-the-badge)](https://github.com/jhaisley/geckcmp/releases/latest)
+[![License: MIT](https://img.shields.io/github/license/jhaisley/geckcmp?style=for-the-badge)](LICENSE)
 
 A standalone compiler for Fallout: New Vegas scripts written in native GECK syntax, including the
 xNVSE extensions (`let`, arrays, `while` loops, user-defined functions, `call`). It writes the
