@@ -757,6 +757,30 @@ fn function_array_list_follows_the_existing_header() {
 }
 
 #[test]
+fn function_array_list_keeps_an_array_parameter() {
+    // newer xNVSE versions list an array parameter as a local array too
+    let src = "scn T\r\narray_var a\r\nBegin Function {a}\r\nTestPing\r\nEnd\r\n";
+    let fresh = whole(src).code;
+    let at = fresh
+        .windows(4)
+        .position(|w| w == [0x10, 0, 12, 0])
+        .unwrap_or_else(|| panic!("{fresh:02x?}"));
+    let mut listed = fresh.clone();
+    listed[at + 2] = 14;
+    // after event, block length, version, count and the one parameter (index u16, type)
+    let tail = at + 4 + 2 + 4 + 2 + 3;
+    listed.splice(tail..tail + 1, [1, 1, 0]);
+    let prior = Prior {
+        vars: vec![("a".into(), 1, 0)],
+        last_index: 1,
+        code: listed.clone(),
+        ..Default::default()
+    };
+    let again = compile(src, &Mock::new(), &prior).unwrap();
+    assert_eq!(again.code, listed, "{:02x?}", again.code);
+}
+
+#[test]
 fn quest_variable_as_an_argument_inside_if() {
     // the argument is the quest's reference and its variable: `r`, entry, `s`, index 3
     let c = code("if TestNum TestQuest.iKey 1 > 0\r\nTestPing\r\nendif");

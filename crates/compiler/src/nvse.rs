@@ -343,8 +343,8 @@ impl Compiler<'_> {
 
     /// `Begin Function {a, b}`: version 1, parameter count, (variable index u16, xNVSE type)
     /// for each, then the script's local array variables (count, then each index): those
-    /// declared before the `Begin` that aren't parameters. A function inside an expression
-    /// lists none.
+    /// declared before the `Begin`, with or without the array parameters depending on the
+    /// xNVSE version. A function inside an expression lists none.
     pub(crate) fn function_params(&mut self, t: &[Tok]) -> R<Vec<u8>> {
         let mut names = Vec::new();
         // `{ref rActor, int iCount}`: a type before a name declares it, unless it already is
@@ -372,26 +372,23 @@ impl Compiler<'_> {
             }
         }
         let mut p = vec![1, u8::try_from(names.len()).map_err(|e| e.to_string())?];
-        let mut params = Vec::new();
         for n in names {
             let v = self
                 .var(&n)
                 .ok_or_else(|| format!("function parameter {n} is not declared"))?;
             push_u16(&mut p, len16(v.index as usize)?);
             p.push(v.kind.nvse_type());
-            params.push(v.index);
         }
-        // newer xNVSE versions list them, older ones don't, so keep what the record has
+        // xNVSE versions differ on which they list (newer ones list array parameters too), so
+        // keep what the record has, as long as each is still an array variable
         let arrays: Vec<u32> = if self.lambda_depth == 0 {
             prior_function_arrays(&self.prior.code)
                 .into_iter()
                 .filter(|&i| {
-                    !params.contains(&i)
-                        && self
-                            .out
-                            .vars
-                            .iter()
-                            .any(|v| v.index == i && v.kind == VarKind::Array)
+                    self.out
+                        .vars
+                        .iter()
+                        .any(|v| v.index == i && v.kind == VarKind::Array)
                 })
                 .collect()
         } else {
