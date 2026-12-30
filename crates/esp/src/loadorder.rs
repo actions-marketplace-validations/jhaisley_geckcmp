@@ -82,6 +82,9 @@ impl LoadOrder {
 
     /// The masters and target (`files`, target last), plus extra files loaded alongside.
     pub fn from_parts(files: Vec<(String, Plugin)>, extras: Vec<(String, Plugin)>) -> Result<Self> {
+        if files.is_empty() {
+            bail!("a load order needs at least the target plugin");
+        }
         let target = files.len() - 1;
         // position in the target's FormID space, for the masters and the target only
         let space: HashMap<String, usize> = files
@@ -98,6 +101,8 @@ impl LoadOrder {
             .collect();
         let mut by_edid: HashMap<String, Vec<FormInfo>> = HashMap::new();
         let mut by_fid = HashMap::new();
+        // target-space FormID -> the EditorID key it is currently listed under
+        let mut edid_of: HashMap<u32, String> = HashMap::new();
         let mut remaps = vec![Vec::new(); files.len()];
         for &file_idx in &order {
             let plugin = &files[file_idx].1;
@@ -117,7 +122,7 @@ impl LoadOrder {
             });
             remaps[file_idx] = remap.clone();
             let mut path = Vec::new();
-            index_items(&plugin.groups, &mut path, &mut |rec, p| {
+            index_items(&plugin.groups, &mut path, 0, &mut |rec, p| {
                 let hi = (rec.form_id >> 24) as usize;
                 let Some(&t) = remap.get(hi.min(remap.len() - 1)) else {
                     return Ok(());
@@ -127,15 +132,26 @@ impl LoadOrder {
                 }
                 let fid = (rec.form_id & 0x00FF_FFFF) | ((t as u32) << 24);
                 by_fid.insert(fid, (file_idx, p.to_vec()));
-                if let Some(edid) = rec.editor_id()? {
+                // an override replaces the form it overrides, even if it renames it
+                let edid = rec.editor_id()?.map(|e| e.to_ascii_lowercase());
+                if let Some(old) = edid_of.get(&fid) {
+                    if edid.as_ref() != Some(old) {
+                        if let Some(forms) = by_edid.get_mut(old) {
+                            forms.retain(|f| f.form_id != fid);
+                        }
+                        edid_of.remove(&fid);
+                    }
+                }
+                if let Some(edid) = edid {
                     let info = FormInfo {
                         form_id: fid,
                         sig: rec.sig,
                     };
-                    let forms = by_edid.entry(edid.to_lowercase()).or_default();
-                    // an override replaces the form it overrides; another form adds to the list
+                    let forms = by_edid.entry(edid.clone()).or_default();
+                    // another form with the same EditorID adds to the list
                     forms.retain(|f| f.form_id != fid);
                     forms.push(info);
+                    edid_of.insert(fid, edid);
                 }
                 Ok(())
             })?;
@@ -161,13 +177,16 @@ impl LoadOrder {
 
     /// Look an EditorID up (case-insensitive), as the GECK does when compiling.
     pub fn lookup(&self, edid: &str) -> Option<FormInfo> {
-        self.by_edid.get(&edid.to_lowercase())?.last().copied()
+        self.by_edid
+            .get(&edid.to_ascii_lowercase())?
+            .last()
+            .copied()
     }
 
     /// Every form with this EditorID (several files can define one each), in load order.
     pub fn lookup_all(&self, edid: &str) -> &[FormInfo] {
         self.by_edid
-            .get(&edid.to_lowercase())
+            .get(&edid.to_ascii_lowercase())
             .map_or(&[], |v| v.as_slice())
     }
 
@@ -177,16 +196,21 @@ impl LoadOrder {
     }
 
     /// Convert a FormID stored inside file `file` (e.g. in a subrecord) to the target's space.
-    /// A FormID from a file the target doesn't list maps outside the target's space.
-    pub fn to_target(&self, file: usize, raw: u32) -> u32 {
+    /// `None` when it belongs to a file the target doesn't list: the target can't reference it.
+    pub fn to_target(&self, file: usize, raw: u32) -> Option<u32> {
         let remap = &self.remaps[file];
         let hi = ((raw >> 24) as usize).min(remap.len() - 1);
-        let t = if remap[hi] == UNLISTED {
-            0xFF
-        } else {
-            remap[hi] as u32
-        };
-        (raw & 0x00FF_FFFF) | (t << 24)
+        match remap[hi] {
+            UNLISTED => None,
+            t => Some((raw & 0x00FF_FFFF) | ((t as u32) << 24)),
+        }
+    }
+
+    /// Like `to_target`, but a FormID out of reach becomes a placeholder with high byte 0xFF
+    /// that matches no real reference. For comparing against stored data only, never writing.
+    pub fn to_target_or_placeholder(&self, file: usize, raw: u32) -> u32 {
+        self.to_target(file, raw)
+            .unwrap_or((raw & 0x00FF_FFFF) | 0xFF00_0000)
     }
 
     /// The winning record for a target-space FormID, with the index of the file holding it.
@@ -208,13 +232,20 @@ impl LoadOrder {
 fn index_items(
     items: &[crate::Item],
     path: &mut Vec<usize>,
+    depth: usize,
     f: &mut dyn FnMut(&Record, &[usize]) -> Result<()>,
 ) -> Result<()> {
+    if depth > crate::MAX_GROUP_DEPTH {
+        bail!(
+            "groups nested deeper than {} levels",
+            crate::MAX_GROUP_DEPTH
+        );
+    }
     for (i, item) in items.iter().enumerate() {
         path.push(i);
         match item {
             crate::Item::Record(r) => f(r, path)?,
-            crate::Item::Group(g) => index_items(&g.items, path, f)?,
+            crate::Item::Group(g) => index_items(&g.items, path, depth + 1, f)?,
         }
         path.pop();
     }
@@ -314,7 +345,32 @@ mod tests {
         assert_eq!(lo.lookup("ModThing").unwrap().form_id, 0x0100_0800);
         let rec = lo.record(0x0100_0800).unwrap();
         assert_eq!(rec.editor_id().unwrap().as_deref(), Some("ModThing"));
-        assert_eq!(lo.to_target(2, 0x0100_0800) >> 24, 0xFF);
+        assert_eq!(lo.to_target(2, 0x0100_0800), None);
+        assert_eq!(lo.to_target(2, 0x0000_0A00), Some(0x0000_0A00));
+        assert_eq!(lo.to_target_or_placeholder(2, 0x0100_0800) >> 24, 0xFF);
+    }
+
+    #[test]
+    fn empty_load_order_is_an_error() {
+        assert!(LoadOrder::from_files(Vec::new()).is_err());
+    }
+
+    #[test]
+    fn renamed_override_drops_the_old_editor_id() {
+        let base = plugin(&[], &[("OldName", 0x0000_0900)]);
+        let modp = plugin(&["Base.esm"], &[("NewName", 0x0000_0900)]);
+        let lo = LoadOrder::from_files(vec![("Base.esm".into(), base), ("Mod.esp".into(), modp)])
+            .unwrap();
+        assert!(lo.lookup("OldName").is_none());
+        assert_eq!(lo.lookup("newname").unwrap().form_id, 0x0000_0900);
+    }
+
+    #[test]
+    fn editor_ids_fold_ascii_case() {
+        let base = plugin(&[], &[("MixedCase", 0x0000_0900)]);
+        let lo = LoadOrder::from_files(vec![("Base.esm".into(), base)]).unwrap();
+        assert!(lo.lookup("mixedCASE").is_some());
+        assert!(lo.lookup("Mixed").is_none());
     }
 
     #[test]

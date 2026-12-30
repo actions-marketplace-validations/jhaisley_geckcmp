@@ -73,7 +73,7 @@ pub fn script_subrecords(old: &[Subrecord], source: &str, out: &Compiled) -> Vec
         slsd[..4].copy_from_slice(&v.index.to_le_bytes());
         slsd[16] = v.type_byte;
         subs.push(Subrecord::new(b"SLSD", slsd));
-        let mut name = v.name.as_bytes().to_vec();
+        let mut name: Vec<u8> = v.name.chars().map(|c| c as u32 as u8).collect();
         name.push(0);
         subs.push(Subrecord::new(b"SCVR", name));
     }
@@ -257,6 +257,25 @@ pub fn compile_embedded_into(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn variable_names_are_written_one_byte_per_char() {
+        let out = crate::Compiled {
+            vars: vec![crate::Var {
+                name: "caf\u{e9}".into(),
+                index: 1,
+                kind: crate::VarKind::Int,
+                type_byte: 1,
+            }],
+            ..Default::default()
+        };
+        let subs = super::script_subrecords(&[], "short caf\u{e9}", &out);
+        let scvr = subs.iter().find(|s| &s.sig == b"SCVR").unwrap();
+        assert_eq!(scvr.data, b"caf\xe9\0");
+        // read back, the name is the same, so a recompile finds nothing to renumber
+        let vars = crate::env::subrecord_vars(&subs);
+        assert_eq!(vars[0].name, "caf\u{e9}");
+    }
+
     #[test]
     fn result_scripts_are_statements_only() {
         assert!(super::result_script_only("set Q.x to 1 ; begin here").is_ok());

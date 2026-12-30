@@ -220,7 +220,7 @@ impl Env for Project<'_> {
     }
 
     fn form(&self, editor_id: &str) -> Option<Form> {
-        let lower = editor_id.to_lowercase();
+        let lower = editor_id.to_ascii_lowercase();
         if lower == "player" || lower == "playerref" {
             return Some(Form {
                 form_id: PLAYER_REF,
@@ -250,7 +250,9 @@ impl Env for Project<'_> {
         let fid_of = |sig: &[u8; 4]| {
             subs.iter()
                 .find(|s| &s.sig == sig && s.data.len() >= 4)
-                .map(|s| lo.to_target(file, u32::from_le_bytes(s.data[..4].try_into().unwrap())))
+                .and_then(|s| {
+                    lo.to_target(file, u32::from_le_bytes(s.data[..4].try_into().unwrap()))
+                })
         };
         let script = match &rec.sig {
             b"REFR" | b"ACHR" | b"ACRE" => {
@@ -260,7 +262,7 @@ impl Env for Project<'_> {
                 let s = bsubs
                     .iter()
                     .find(|s| &s.sig == b"SCRI" && s.data.len() >= 4)?;
-                lo.to_target(bfile, u32::from_le_bytes(s.data[..4].try_into().unwrap()))
+                lo.to_target(bfile, u32::from_le_bytes(s.data[..4].try_into().unwrap()))?
             }
             _ => fid_of(b"SCRI")?,
         };
@@ -277,7 +279,7 @@ impl Env for Project<'_> {
         let name = subs
             .iter()
             .find(|s| &s.sig == b"NAME" && s.data.len() >= 4)?;
-        Some(lo.to_target(file, u32::from_le_bytes(name.data[..4].try_into().unwrap())))
+        lo.to_target(file, u32::from_le_bytes(name.data[..4].try_into().unwrap()))
     }
 
     fn form_sig(&self, form_id: u32) -> Option<[u8; 4]> {
