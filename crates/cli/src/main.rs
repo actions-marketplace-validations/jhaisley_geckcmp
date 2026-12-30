@@ -308,12 +308,19 @@ fn extract_live(
         vanilla.blocks_va,
         vanilla.blocks.len(),
     )?;
-    // the live vanilla entries must agree with Geck.exe on disk
+    // the live vanilla entries must agree with Geck.exe on disk, except where a plugin is known
+    // to rename one: JIP LN turns the unused ClearTrackedCells into GetNVSEVersionFull
+    const RENAMED: &[(u32, &str, &str)] = &[(0x127D, "ClearTrackedCells", "GetNVSEVersionFull")];
     let mismatches = vanilla
         .script
         .iter()
         .zip(&script)
-        .filter(|(a, b)| a.name != b.name || a.params != b.params)
+        .filter(|(a, b)| {
+            let renamed = RENAMED
+                .iter()
+                .any(|&(op, from, to)| a.opcode == op && a.name == from && b.name == to);
+            (a.name != b.name && !renamed) || a.params != b.params
+        })
         .count();
     if mismatches > 0 && !allow_mismatch {
         anyhow::bail!(

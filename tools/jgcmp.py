@@ -1,4 +1,4 @@
-"""Check geckcmp's command tables against the JohnnyGuitar NVSE source.
+"""Check geckcmp's command tables against the JohnnyGuitar NVSE source (or another plugin's).
 
 For every command registered in NVSEPlugin_Load, compute its opcode (from each SetOpcodeBase, one
 per REG_CMD or REG_TYPED_CMD) and compare the name, short name, parameter count, parameter types
@@ -162,17 +162,106 @@ for f, t in texts.items():
         if args:
             define(m.group(1), args, f)
 
+# commands written as a literal CommandInfo: { longName, shortName, opcode, helpText, needsParent,
+# numParams, params, ... }
+for f, t in texts.items():
+    for m in re.finditer(r"\bCommandInfo\s+kCommandInfo_(\w+)\s*=\s*\{", t):
+        inner = t[m.end():]
+        depth, end = 1, None
+        for i, c in enumerate(inner):
+            depth += c == "{"
+            depth -= c == "}"
+            if depth == 0:
+                end = i
+                break
+        args = split_args("(" + inner[:end] + ")", 0) if end is not None else None
+        if not args or len(args) < 7:
+            continue
+        name = m.group(1)
+        pname = args[6]
+        params = [] if pname in ("nullptr", "NULL", "0", "") else arrays.get(pname)
+        if params is not None:
+            try:
+                params = params[: int(args[5], 0)]
+            except ValueError:
+                pass
+        alt = args[1].strip('"')
+        defs[name].append(dict(name=name, alt=alt, params=params, pname=pname, where=os.path.relpath(f, SRC)))
+
 # --- registration -------------------------------------------------------------------------
-main = texts[MAIN]
-load = main[main.index("NVSEPlugin_Load"):]
+# Walk NVSEPlugin_Load in order: SetOpcodeBase, the REG_* macros and nvse->RegisterCommand /
+# RegisterTypedCommand(&kCommandInfo_X) calls each take the next opcode. A call to a function
+# defined in the source (`RegisterAllCommands(nvse)`, `Ns::RegisterCommands(nvse)`) is followed
+# into its body, in call order, when that body registers commands itself or through others.
+def no_debug(t):
+    # release builds leave out #ifdef _DEBUG blocks
+    return re.sub(r"#\s*ifdef\s+_DEBUG\b.*?#\s*endif", " ", t, flags=re.S)
+
+def body_at(t, brace):
+    depth = 0
+    for i in range(brace, len(t)):
+        if t[i] == "{":
+            depth += 1
+        elif t[i] == "}":
+            depth -= 1
+            if depth == 0:
+                return t[brace + 1:i]
+    return ""
+
+funcs = defaultdict(list)   # function name -> [(namespace or class, body)]
+FUNC = re.compile(r"\b(?:void|bool|int|static\s+void)\s+(?:(\w+)::)?(\w+)\s*\([^;{)]*\)\s*\{")
+for t in texts.values():
+    t = no_debug(t)
+    spaces = [(m.start(), m.group(1), m.end() - 1) for m in re.finditer(r"\bnamespace\s+(\w+)\s*\{", t)]
+    for m in FUNC.finditer(t):
+        owner = m.group(1)
+        if owner is None:
+            # the innermost namespace whose braces enclose the definition
+            for start, name, brace in spaces:
+                if start < m.start() and m.start() < brace + 1 + len(body_at(t, brace)):
+                    owner = name
+        funcs[m.group(2)].append((owner, body_at(t, m.end() - 1)))
+
+STEP = re.compile(r"SetOpcodeBase\((0x[0-9A-Fa-f]+)\)|\bREG_(?:TYPED_)?CMD\(\s*(\w+)|\bREG_EMPTY\b"
+                  r"|\bRegister(?:Typed)?Command\(\s*&\s*kCommandInfo_(\w+)"
+                  r"|(?<![\w.>])(?:(\w+)::)?(\w+)\s*\(")
+
+def resolve(owner, name):
+    cands = funcs.get(name, [])
+    if owner is not None:
+        cands = [c for c in cands if c[0] == owner]
+    return cands[0][1] if len(cands) == 1 else None
+
 registered, op = [], None
-for m in re.finditer(r"SetOpcodeBase\((0x[0-9A-Fa-f]+)\)|\bREG_(?:TYPED_)?CMD\(\s*(\w+)|\bREG_EMPTY\b", load):
-    if m.group(1):
-        op = int(m.group(1), 16)
-    elif op is not None:
-        if m.group(2):
-            registered.append((m.group(2), op))
-        op += 1
+def walk(text, stack):
+    global op
+    for m in STEP.finditer(text):
+        if m.group(1):
+            op = int(m.group(1), 16)
+        elif m.group(2) or m.group(3) or m.group(0).startswith("REG_EMPTY"):
+            if op is not None:
+                if m.group(2) or m.group(3):
+                    registered.append((m.group(2) or m.group(3), op))
+                op += 1
+        elif m.group(5) and m.group(5) not in ("SetOpcodeBase", "RegisterCommand", "RegisterTypedCommand"):
+            key = (m.group(4), m.group(5))
+            body = resolve(*key)
+            if body is not None and key not in stack and registers(body, stack | {key}):
+                walk(body, stack | {key})
+
+def registers(text, stack):
+    if re.search(r"SetOpcodeBase|\bREG_(?:TYPED_)?CMD\(|\bREG_EMPTY\b|Register(?:Typed)?Command\(", text):
+        return True
+    for m in re.finditer(r"(?<![\w.>])(?:(\w+)::)?(\w+)\s*\(", text):
+        key = (m.group(1), m.group(2))
+        body = resolve(*key)
+        if body is not None and key not in stack and registers(body, stack | {key}):
+            return True
+    return False
+
+main = no_debug(texts[MAIN])
+load = main.index("NVSEPlugin_Load")
+walk(body_at(main, main.index("{", load)), frozenset())
 
 # --- compare ------------------------------------------------------------------------------
 tables = json.load(open(TABLES, encoding="utf-8"))

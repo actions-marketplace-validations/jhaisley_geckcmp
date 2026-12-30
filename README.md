@@ -115,7 +115,7 @@ your installed plugins define. Three scripts in `tools/` check that against the 
 published source: for every command a plugin registers, its name, short name, parameter count,
 parameter types and optional flags must match `local/tables/all.json`. The JIP and JohnnyGuitar
 checks also compute each command's opcode from the source's registration order and compare at
-that opcode. Each exits 1 when anything differs. Rerun them after updating xNVSE or a plugin
+that opcode (`jgcmp.py` checks ITR NVSE too). Each exits 1 when anything differs. Rerun them after updating xNVSE or a plugin
 (and rerunning `extract --live`).
 
 Check out the source version that matches what you have installed:
@@ -131,13 +131,19 @@ uv run tools/jipcmp.py jip
 git clone https://github.com/carxt/JohnnyGuitarNVSE jg
 git -C jg checkout 6b5ee87          # 5.20 as released; not every release is tagged
 uv run tools/jgcmp.py jg
+
+git clone https://github.com/Into-The-Rough/itr-nvse itr
+git -C itr checkout c178f65         # 2.3.1 as released
+uv run tools/jgcmp.py itr --main itr-nvse/main.cpp
 ```
 
-The versions shown are xNVSE 6.4.5, JIP LN 57.30 and JohnnyGuitar 5.20, which give no
-differences. A JohnnyGuitar commit that doesn't match the release shows commands one opcode
+The versions shown are xNVSE 6.4.5, JIP LN 57.30, JohnnyGuitar 5.20 and ITR NVSE 2.3.1, which
+give no differences. A JohnnyGuitar commit that doesn't match the release shows commands one opcode
 off. The xNVSE check skips its debug-only commands and the `con_` commands it copies from the
-console table at runtime. `jgcmp.py` reads macro signatures rather than assuming them, so with
-`--main` it works for other plugins built on the xNVSE headers. The scripts only read the
+console table at runtime. `jgcmp.py` reads macro signatures rather than assuming them, reads
+commands written as literal `CommandInfo` structs too, and follows the calls from
+`NVSEPlugin_Load` into the functions that register commands, so with `--main` it works for other
+plugins built on the xNVSE headers. The scripts only read the
 source; nothing from it is copied into this repository.
 
 ## GitHub Action
