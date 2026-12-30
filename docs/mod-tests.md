@@ -129,18 +129,19 @@ What is left is mostly stale, as with the script records:
 ## Mods outside VNV
 
 Chosen for heavy xNVSE scripting rather than size, and tested on 2026-12-30 with geckcmp HEAD
-and the same tables as above (xNVSE 6.4.5, JIP LN 57.30, JohnnyGuitar 5.20, ShowOff 1.82).
+and tables extracted with xNVSE 6.4.9, JIP LN 57.30, JohnnyGuitar 5.28, ShowOff 1.84 and ITR NVSE
+2.3.1 loaded. The VNV results above are the same with these tables as with the older ones.
 
 | Mod | Plugin | Identical | Main reasons for the rest |
 |---|---|---|---|
-| [Mojave Arsenal](https://www.nexusmods.com/newvegas/mods/62941) 3.3.3 | Mojave Arsenal.esp | 19 / 20 | command from a newer xNVSE (1) |
+| [Mojave Arsenal](https://www.nexusmods.com/newvegas/mods/62941) 3.3.3 | Mojave Arsenal.esp | 20 / 20 |  |
 
-Mojave Arsenal has no embedded scripts. The one left, MoArsenalQuestSCRIPT, calls `ar_Cat`.
-xNVSE 6.4.6 added its own `ar_Cat` (opcode 0x167E) and renamed JIP LN's to `JIP_ar_Cat`, and
-the mod was compiled with that newer xNVSE. With 6.4.5 installed geckcmp finds only JIP's
-(0x22C0). Updating xNVSE and rerunning `geckcmp extract --live` gives the new name. The run also
-found a geckcmp bug, now fixed (see "Fixed while testing": array parameters in a `Begin Function`
-header).
+Mojave Arsenal has no embedded scripts. Its scripts were compiled with different xNVSE versions:
+MoArsenalQuestSCRIPT calls xNVSE's own `ar_Cat` (0x167E, added in 6.4.6), and
+MoArsenalFnLootAddxNVSEOptimised, compiled earlier, calls JIP LN's (0x22C0), which xNVSE 6.4.6
+renamed `JIP_ar_Cat`. With tables from xNVSE 6.4.5 it was 19 / 20. Testing it found two geckcmp
+bugs, now fixed (see "Fixed while testing": array parameters in a `Begin Function` header, and
+commands xNVSE renamed for JIP).
 
 Not testable this way: [Auto-Pickup](https://www.nexusmods.com/newvegas/mods/85813) is a JIP LN
 script-runner text file (`nvse/plugins/scripts/ln_*.txt`) that JIP compiles when the game
@@ -150,15 +151,16 @@ starts, so there is no plugin and no GECK bytecode to compare with.
 
 The tables come from a running GECK (`extract --live`), so a plugin's commands are supported once
 it is installed when the tables are extracted. Each plugin below was checked against its
-published source with the scripts in `tools/` (see the README): every command it registers is at
-the expected opcode, with the same name, short name, parameter types and optional flags.
+published source with the scripts in `tools/` (see the README) for each command's opcode, name,
+short name, parameter types and optional flags.
 
-| Plugin | Version | Opcodes | Commands | Check |
-|---|---|---|---|---|
-| xNVSE | 6.4.5 | 0x1400.. | 615 | `tools/nvsecmp.py` |
-| JIP LN NVSE | 57.30 | 0x2200..0x2942 | 1,118 | `tools/jipcmp.py` |
-| JohnnyGuitar NVSE | 5.20 | 0x3100..0x324D | 334 | `tools/jgcmp.py` |
-| [ITR NVSE](https://www.nexusmods.com/newvegas/mods/96922) | 2.3.1 | 0x4008..0x410E | 133 | `tools/jgcmp.py --main itr-nvse/main.cpp` |
+| Plugin | Version | Opcodes | Commands | Check | Result |
+|---|---|---|---|---|---|
+| xNVSE | 6.4.9 | 0x1400.. | 634 | `tools/nvsecmp.py` | no differences |
+| JIP LN NVSE | 57.30 | 0x2200..0x2942 | 1,118 | `tools/jipcmp.py` | 15, all from other plugins changing JIP's commands (see the README) |
+| JohnnyGuitar NVSE | 5.28 | 0x3100..0x3276 | 375 | `tools/jgcmp.py` | no differences |
+| ShowOff xNVSE | 1.84 | 0x3C93..0x3D69 | 215 | `tools/jgcmp.py --main SHOWOFF-NVSE/ShowOffNVSE.cpp` | every opcode and name; 22 parameter lists not read |
+| [ITR NVSE](https://www.nexusmods.com/newvegas/mods/96922) | 2.3.1 | 0x4008..0x410E | 133 | `tools/jgcmp.py --main itr-nvse/main.cpp` | no differences |
 
 ITR NVSE has no GECK-compiled mod in the test set yet, so its commands are checked against the
 source but not yet against GECK bytecode. A synthetic script using eight of them (`Sv_TrimStr`,
@@ -258,6 +260,9 @@ source but not yet against GECK bytecode. A synthetic script using eight of them
 - Commands xNVSE has since replaced (`CallAfterSeconds` was 0x1622 and is kept as
   `CallAfterSeconds_OLD`): a record whose bytecode has the old opcode, and not the new one, gets
   the old command.
+- A JIP LN command xNVSE later took the name of (`ar_Cat`, renamed `JIP_ar_Cat` in xNVSE 6.4.6):
+  a record whose bytecode has JIP's opcode, and not xNVSE's, gets JIP's, as with `_OLD`
+  (Mojave Arsenal, Unofficial Patch NVSE Plus).
 - A form of the wrong type for a command's parameter is an error, as in the GECK
   (`SetEssential TestItem 1`: a MISC is not an actor base); geckcmp used to write it anyway,
   and the script then misbehaved in game. Only the GECK's own parser checks this, so plugin

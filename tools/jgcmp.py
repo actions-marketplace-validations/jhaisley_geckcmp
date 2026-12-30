@@ -28,9 +28,11 @@ TABLES, SHOW = opts.tables, opts.show
 files = {os.path.normpath(f): open(f, encoding="utf-8", errors="replace").read()
          for e in ("**/*.h", "**/*.hpp", "**/*.cpp") for f in glob.glob(os.path.join(SRC, e), recursive=True)}
 
+# one pass, left to right, so a `/*` inside a `//` comment or a string starts nothing
+COMMENT = re.compile(r'"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|/\*.*?\*/|//[^\n]*', re.S)
+
 def strip_comments(t):
-    t = re.sub(r"/\*.*?\*/", " ", t, flags=re.S)
-    return re.sub(r"//[^\n]*", " ", t)
+    return COMMENT.sub(lambda m: m.group(0) if m.group(0)[0] in "\"'" else " ", t)
 
 texts = {f: strip_comments(t) for f, t in files.items()}
 alltext = "\n".join(texts.values())
@@ -193,9 +195,19 @@ for f, t in texts.items():
 # RegisterTypedCommand(&kCommandInfo_X) calls each take the next opcode. A call to a function
 # defined in the source (`RegisterAllCommands(nvse)`, `Ns::RegisterCommands(nvse)`) is followed
 # into its body, in call order, when that body registers commands itself or through others.
+# macros that are only true in a debug build (`#define EnableSafeExtractArgsTests true && _DEBUG`)
+DEBUG_ONLY = {"0", "_DEBUG"} | {m.group(1) for m in re.finditer(
+    r"#define[ \t]+(\w+)[ \t]+[^\n]*&&[ \t]*_DEBUG\b", alltext)}
+DEBUG_IF = re.compile(r"#\s*(?:ifdef\s+_DEBUG|if\s+(?:" + "|".join(map(re.escape, DEBUG_ONLY))
+                      + r"))\b(.*?)#\s*endif", re.S)
+
 def no_debug(t):
-    # release builds leave out #ifdef _DEBUG blocks
-    return re.sub(r"#\s*ifdef\s+_DEBUG\b.*?#\s*endif", " ", t, flags=re.S)
+    # release builds leave out what is under #ifdef _DEBUG, #if _DEBUG, #if 0 and the like, and
+    # keep an #else branch
+    def keep(m):
+        _, sep, release = m.group(1).partition("#else")
+        return release if sep else " "
+    return DEBUG_IF.sub(keep, t)
 
 def body_at(t, brace):
     depth = 0
@@ -222,7 +234,7 @@ for t in texts.values():
                     owner = name
         funcs[m.group(2)].append((owner, body_at(t, m.end() - 1)))
 
-STEP = re.compile(r"SetOpcodeBase\((0x[0-9A-Fa-f]+)\)|\bREG_(?:TYPED_)?CMD\(\s*(\w+)|\bREG_EMPTY\b"
+STEP = re.compile(r"SetOpcodeBase\(\s*(0x[0-9A-Fa-f]+|\w+)\s*\)|\bREG_(?:TYPED_)?CMD(?:_[A-Z]+)?\(\s*(\w+)|\bREG_EMPTY\b"
                   r"|\bRegister(?:Typed)?Command\(\s*&\s*kCommandInfo_(\w+)"
                   r"|(?<![\w.>])(?:(\w+)::)?(\w+)\s*\(")
 
@@ -232,12 +244,19 @@ def resolve(owner, name):
         cands = [c for c in cands if c[0] == owner]
     return cands[0][1] if len(cands) == 1 else None
 
+def opcode_value(arg):
+    # a literal, or a variable set to one (`UInt32 CurrentOpcode = 0x3C93;` in ShowOff)
+    if arg.lower().startswith("0x"):
+        return int(arg, 16)
+    m = re.search(rf"\b{re.escape(arg)}\s*=\s*(0x[0-9A-Fa-f]+)", alltext)
+    return int(m.group(1), 16) if m else None
+
 registered, op = [], None
 def walk(text, stack):
     global op
     for m in STEP.finditer(text):
         if m.group(1):
-            op = int(m.group(1), 16)
+            op = opcode_value(m.group(1))
         elif m.group(2) or m.group(3) or m.group(0).startswith("REG_EMPTY"):
             if op is not None:
                 if m.group(2) or m.group(3):
@@ -250,7 +269,7 @@ def walk(text, stack):
                 walk(body, stack | {key})
 
 def registers(text, stack):
-    if re.search(r"SetOpcodeBase|\bREG_(?:TYPED_)?CMD\(|\bREG_EMPTY\b|Register(?:Typed)?Command\(", text):
+    if re.search(r"SetOpcodeBase|\bREG_(?:TYPED_)?CMD(?:_[A-Z]+)?\(|\bREG_EMPTY\b|Register(?:Typed)?Command\(", text):
         return True
     for m in re.finditer(r"(?<![\w.>])(?:(\w+)::)?(\w+)\s*\(", text):
         key = (m.group(1), m.group(2))

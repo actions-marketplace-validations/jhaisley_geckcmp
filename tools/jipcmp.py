@@ -24,9 +24,11 @@ TABLES, SHOW = opts.tables, opts.show
 files = {os.path.normpath(f): open(f, encoding="utf-8", errors="replace").read()
          for e in ("**/*.h", "**/*.cpp") for f in glob.glob(os.path.join(SRC, e), recursive=True)}
 
+# one pass, left to right, so a `/*` inside a `//` comment or a string starts nothing
+COMMENT = re.compile(r'"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|/\*.*?\*/|//[^\n]*', re.S)
+
 def strip_comments(t):
-    t = re.sub(r"/\*.*?\*/", " ", t, flags=re.S)
-    return re.sub(r"//[^\n]*", " ", t)
+    return COMMENT.sub(lambda m: m.group(0) if m.group(0)[0] in "\"'" else " ", t)
 
 texts = {f: strip_comments(t) for f, t in files.items()}
 CT_H = os.path.join(SRC, "nvse", "CommandTable.h")
