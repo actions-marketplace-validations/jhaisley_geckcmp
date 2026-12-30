@@ -321,7 +321,7 @@ fn verify(
     let lo = geckcmp_esp::loadorder::LoadOrder::load_with(plugin, data, extra)?;
     let env = geckcmp_compiler::env::Project::new(&tables, &lo);
     let target = lo.target_index();
-    let to_target = |raw: u32| lo.to_target(target, raw);
+    let to_target = |raw: u32| lo.to_target_or_placeholder(target, raw);
     let mut total = 0;
     let mut matched = 0;
     let mut errors: BTreeMap<String, Vec<String>> = BTreeMap::new();
@@ -651,9 +651,10 @@ fn compile(
     let mut current = geckcmp_esp::Plugin::load(plugin)?;
     check_embedded(&current, &embedded_files)?;
     let find = |m: &str| {
-        data.iter()
-            .map(|d| d.as_path())
-            .chain(plugin.parent())
+        plugin
+            .parent()
+            .into_iter()
+            .chain(data.iter().map(|d| d.as_path()))
             .find_map(|d| geckcmp_esp::loadorder::file_in(d, m))
             .ok_or_else(|| anyhow::anyhow!("{m} not found"))
     };
