@@ -34,6 +34,11 @@ pub trait Env {
     fn base_form(&self, _form_id: u32) -> Option<u32> {
         None
     }
+    /// The record signature of a form (`NPC_`, `MISC`, `REFR`...), for checking a command's
+    /// argument against its parameter type. None when unknown: then nothing is checked.
+    fn form_sig(&self, _form_id: u32) -> Option<[u8; 4]> {
+        None
+    }
     /// Index of a named value (actor value, animation group...) for a parameter type.
     fn enum_value(&self, type_id: u32, name: &str) -> Option<u16>;
 }
@@ -82,6 +87,9 @@ impl Env for Versioned<'_> {
     }
     fn base_form(&self, form_id: u32) -> Option<u32> {
         self.inner.base_form(form_id)
+    }
+    fn form_sig(&self, form_id: u32) -> Option<[u8; 4]> {
+        self.inner.form_sig(form_id)
     }
     fn enum_value(&self, type_id: u32, name: &str) -> Option<u16> {
         self.inner.enum_value(type_id, name)
@@ -270,6 +278,14 @@ impl Env for Project<'_> {
             .iter()
             .find(|s| &s.sig == b"NAME" && s.data.len() >= 4)?;
         Some(lo.to_target(file, u32::from_le_bytes(name.data[..4].try_into().unwrap())))
+    }
+
+    fn form_sig(&self, form_id: u32) -> Option<[u8; 4]> {
+        if form_id == PLAYER_REF {
+            // hardcoded in the game: a placed actor whose base is the player NPC_ (0x7)
+            return Some(*b"ACHR");
+        }
+        Some(self.load_order.record(form_id)?.sig)
     }
 
     fn enum_value(&self, type_id: u32, name: &str) -> Option<u16> {

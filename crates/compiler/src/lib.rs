@@ -8,6 +8,7 @@ pub mod embedded;
 pub mod env;
 pub mod lexer;
 mod nvse;
+mod paramtypes;
 pub mod verify;
 pub mod write;
 
@@ -18,6 +19,18 @@ use lexer::{tokenize, Tok};
 /// The actor-base parameter type (SetEssential): a placed reference given for it
 /// stands for its base object.
 const PARAM_ACTOR_BASE: u32 = 0x19;
+
+/// The player's base object, the NPC_ behind the hardcoded player reference.
+const PLAYER_BASE: u32 = 0x7;
+
+/// Where an argument goes, for checking a form's type against its parameter: the command, the
+/// parameter's number (from 1) and its label.
+#[derive(Clone, Copy)]
+struct ArgSlot<'c> {
+    cmd: &'c str,
+    index: usize,
+    label: &'c str,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum VarKind {
@@ -897,8 +910,15 @@ impl Compiler<'_> {
         }
         let mut p = Vec::new();
         push_u16(&mut p, len16(args.len())?);
-        for (arg, param) in args.iter().zip(&cmd.params) {
-            p.extend(self.argument(param.type_id, arg)?);
+        for (i, (arg, param)) in args.iter().zip(&cmd.params).enumerate() {
+            // the GECK's own parser checks a form against the parameter type; xNVSE's
+            // expression parser (plugin commands) checks only that it is a form
+            let slot = (cmd.parse == ParseKind::Vanilla).then_some(ArgSlot {
+                cmd: &cmd.name,
+                index: i + 1,
+                label: &param.label,
+            });
+            p.extend(self.argument(param.type_id, arg, slot)?);
         }
         Ok(p)
     }
@@ -911,7 +931,12 @@ impl Compiler<'_> {
             .ok_or_else(|| format!("{} needs a message", cmd.name))?;
         let mut p = Vec::new();
         push_u16(&mut p, 1);
-        p.extend(self.argument(cmd.params.first().map_or(0x00, |p| p.type_id), first)?);
+        let slot = cmd.params.first().map(|p| ArgSlot {
+            cmd: &cmd.name,
+            index: 1,
+            label: &p.label,
+        });
+        p.extend(self.argument(cmd.params.first().map_or(0x00, |p| p.type_id), first, slot)?);
         let (vars, number) = match rest.last() {
             Some(last) if matches!(last.as_slice(), [Tok::Num(_)] | [Tok::Op(_), Tok::Num(_)]) => {
                 let text: String = last.iter().map(Tok::text).collect();
@@ -950,7 +975,7 @@ impl Compiler<'_> {
         Ok(p)
     }
 
-    fn argument(&mut self, type_id: u32, arg: &[Tok]) -> R<Vec<u8>> {
+    fn argument(&mut self, type_id: u32, arg: &[Tok], slot: Option<ArgSlot>) -> R<Vec<u8>> {
         if arg.first().is_some_and(|x| x.is_op("(")) {
             // xNVSE: a parenthesized argument is an inline expression, marked 0xFFFF
             let mut pos = 0;
@@ -1029,7 +1054,7 @@ impl Compiler<'_> {
             }
             _ => {
                 p.push(b'r');
-                let r = self.object_arg(&text, type_id)?;
+                let r = self.object_arg(&text, type_id, slot)?;
                 push_u16(&mut p, r);
             }
         }
@@ -1040,8 +1065,9 @@ impl Compiler<'_> {
     /// EditorID, the GECK takes a FormID written in hex, any length (`player.AddItem 4240 1`,
     /// `AddPerk 3131`), when a record has it. For an actor-base parameter (`SetEssential
     /// CraigBooneREF 1`) a placed reference stands for its base object, and only the base is
-    /// referenced.
-    fn object_arg(&mut self, text: &str, type_id: u32) -> R<u16> {
+    /// referenced. With `slot`, a form of a type the parameter doesn't take is an error, as in
+    /// the GECK; a ref variable's form is only known in game and is never checked.
+    fn object_arg(&mut self, text: &str, type_id: u32, slot: Option<ArgSlot>) -> R<u16> {
         if self.var(text).is_some() {
             return self.ref_for(text);
         }
@@ -1059,7 +1085,52 @@ impl Compiler<'_> {
             PARAM_ACTOR_BASE => self.env.base_form(f.form_id).unwrap_or(f.form_id),
             _ => f.form_id,
         };
+        if let Some(slot) = slot {
+            self.check_form_type(text, f.form_id, id, type_id, slot)?;
+        }
         self.form_ref(text, id, text.eq_ignore_ascii_case("playerref"))
+    }
+
+    /// Refuse a form whose record type the parameter doesn't accept. `id` is the form written
+    /// (for an actor-base parameter, a placed reference's base); an unknown record type or
+    /// parameter type passes.
+    fn check_form_type(
+        &self,
+        text: &str,
+        given: u32,
+        id: u32,
+        type_id: u32,
+        slot: ArgSlot,
+    ) -> R<()> {
+        let Some((type_name, rule)) = paramtypes::accepts(type_id) else {
+            return Ok(());
+        };
+        // the player is a hardcoded reference whose base is the player NPC_
+        let id = if type_id == PARAM_ACTOR_BASE && id == env::PLAYER_REF {
+            PLAYER_BASE
+        } else {
+            id
+        };
+        let Some(sig) = self.env.form_sig(id) else {
+            return Ok(());
+        };
+        if rule.allows(&sig) {
+            return Ok(());
+        }
+        let what = if id == given {
+            format!("{text} is a {}", String::from_utf8_lossy(&sig))
+        } else {
+            format!("{text}'s base is a {}", String::from_utf8_lossy(&sig))
+        };
+        let label = if slot.label.trim().is_empty() {
+            type_name
+        } else {
+            slot.label.trim()
+        };
+        Err(format!(
+            "{what}, not valid for parameter {} ({label}) of {}",
+            slot.index, slot.cmd
+        ))
     }
 
     /// Compile an expression to postfix tokens, each preceded by a space.
