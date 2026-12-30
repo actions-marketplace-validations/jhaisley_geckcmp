@@ -25,6 +25,22 @@ jobs:
           cargo run --release --quiet -- compile $T/ActionTest.esp --scripts $T/scripts --tables $T/tables.json --out "$RUNNER_TEMP/Compiled.esp"
           cmp "$RUNNER_TEMP/Compiled.esp" $T/Expected.esp
 
+  # the live GECK command-table reader (crates/tables/src/live.rs) is Windows-only, so
+  # `test` above never compiles it: build, lint and test this commit on Windows too
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+          components: clippy
+      - run: cargo build --release
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test
+
   # the GitHub Action on both platforms, against a synthetic plugin and tables (no game data).
   # Note: `uses: ./` has no action ref, so this runs the LATEST RELEASE binary, not this commit's
   # (the compile step in `test` above is what exercises this commit's code). It tests the
