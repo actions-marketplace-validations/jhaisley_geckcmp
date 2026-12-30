@@ -15,6 +15,17 @@ use std::path::Path;
 
 /// Write the index of `master` into `out` (same file name). Returns (records, bytes written).
 pub fn write_index(master: &Path, out: &Path) -> Result<(usize, u64)> {
+    let name = master.file_name().context("master has no file name")?;
+    let path = out.join(name);
+    // never write over the master (or any other file) being read
+    if let (Ok(src), Ok(dst)) = (master.canonicalize(), path.canonicalize()) {
+        if src == dst {
+            anyhow::bail!(
+                "{} would be overwritten by its own index; choose another --out folder",
+                master.display()
+            );
+        }
+    }
     let mut plugin = Plugin::load(master)?;
     let header = plugin
         .header
@@ -32,9 +43,7 @@ pub fn write_index(master: &Path, out: &Path) -> Result<(usize, u64)> {
         rec.flags &= !FLAG_COMPRESSED;
         rec.set_subrecords(&kept)
     })?;
-    std::fs::create_dir_all(out)?;
-    let name = master.file_name().context("master has no file name")?;
-    let path = out.join(name);
+    crate::create_output_dir(out)?;
     plugin.save(&path)?;
     Ok((count, std::fs::metadata(&path)?.len()))
 }
@@ -82,6 +91,25 @@ fn declarations(source: &[u8]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn index_refuses_to_overwrite_its_master() {
+        let fixture =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.github/action-test/ActionTest.esp");
+        let dir = std::env::temp_dir().join(format!("geckcmp-index-self-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let master = dir.join("M.esp");
+        std::fs::copy(&fixture, &master).unwrap();
+        let before = std::fs::read(&master).unwrap();
+        // the same folder spelled two ways
+        for out in [dir.clone(), dir.join("sub/..")] {
+            std::fs::create_dir_all(dir.join("sub")).unwrap();
+            let err = write_index(&master, &out).unwrap_err();
+            assert!(err.to_string().contains("overwritten"), "{err}");
+        }
+        assert_eq!(std::fs::read(&master).unwrap(), before);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn index_keeps_names_and_variables_only() {

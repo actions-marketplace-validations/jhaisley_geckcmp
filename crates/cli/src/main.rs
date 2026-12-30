@@ -1,4 +1,5 @@
 use anyhow::Result;
+use std::process::ExitCode;
 
 mod index;
 mod newscripts;
@@ -29,6 +30,10 @@ enum Command {
         /// Also read the full table (NVSE and plugin commands) from a running GECK.
         #[arg(long)]
         live: bool,
+        /// With --live: write all.json even if the running GECK disagrees with Geck.exe on
+        /// disk about the vanilla commands (by default that is an error and nothing is written).
+        #[arg(long, requires = "live")]
+        allow_mismatch: bool,
     },
     /// Compile every script in a plugin and write the results into it.
     Compile {
@@ -113,11 +118,73 @@ enum Command {
     },
 }
 
-fn main() -> Result<()> {
+/// Exit codes: 0 success; 1 an error; 2 a usage error (clap's); 3 `verify` found scripts that fail
+/// to compile or differ from their stored bytecode; 4 `verify` found no scripts to check.
+const EXIT_ERROR: u8 = 1;
+const EXIT_MISMATCH: u8 = 3;
+const EXIT_NO_SCRIPTS: u8 = 4;
+
+fn main() -> ExitCode {
+    match run() {
+        Ok(code) => code,
+        Err(e) => {
+            // an error can quote names from the plugin
+            eprintln!("Error: {}", sanitize(&format!("{e:#}")));
+            ExitCode::from(EXIT_ERROR)
+        }
+    }
+}
+
+/// Text from a plugin (EditorIDs, names) made safe to print: control characters, newlines
+/// included, become `\xNN` escapes. A CI log treats a line starting `::error::` or similar as a
+/// workflow command, so a plugin must not be able to start a line of its own.
+fn sanitize(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        if c.is_control() {
+            let n = c as u32;
+            if n <= 0xFF {
+                out.push_str(&format!("\\x{n:02X}"));
+            } else {
+                out.push_str(&format!("\\u{{{n:X}}}"));
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// Create `dir`. When that creates a folder named `local`, put a `.gitignore` of `*` in it
+/// (unless it has one), so tables extracted from the game never get committed from a project
+/// that isn't geckcmp's own checkout.
+pub(crate) fn create_output_dir(dir: &std::path::Path) -> Result<()> {
+    let new_local = dir
+        .ancestors()
+        .filter(|a| !a.exists() && a.file_name().is_some_and(|n| n == "local"))
+        .last()
+        .map(|a| a.to_path_buf());
+    std::fs::create_dir_all(dir)?;
+    if let Some(local) = new_local {
+        let ignore = local.join(".gitignore");
+        if !ignore.exists() {
+            std::fs::write(ignore, "*\n")?;
+        }
+    }
+    Ok(())
+}
+
+fn run() -> Result<ExitCode> {
     let cli = Cli::parse();
     match cli.command {
-        Command::Extract { game, out, live } => {
+        Command::Extract {
+            game,
+            out,
+            live,
+            allow_mismatch,
+        } => {
             let tables = geckcmp_tables::extract_geck(game.join("Geck.exe"))?;
+            create_output_dir(&out)?;
             let path = out.join("vanilla.json");
             tables.save(&path)?;
             println!(
@@ -132,9 +199,9 @@ fn main() -> Result<()> {
                 path.display()
             );
             if live {
-                extract_live(&tables, &out)?;
+                extract_live(&tables, &out, allow_mismatch)?;
             }
-            Ok(())
+            Ok(ExitCode::SUCCESS)
         }
         Command::Index { masters, out } => {
             for m in &masters {
@@ -146,7 +213,7 @@ fn main() -> Result<()> {
                     out.display()
                 );
             }
-            Ok(())
+            Ok(ExitCode::SUCCESS)
         }
         Command::Verify {
             plugin,
@@ -194,7 +261,8 @@ fn main() -> Result<()> {
                 fresh,
                 embedded,
             },
-        ),
+        )
+        .map(|()| ExitCode::SUCCESS),
     }
 }
 
@@ -229,7 +297,11 @@ fn extra_files(
 }
 
 #[cfg(windows)]
-fn extract_live(vanilla: &geckcmp_tables::Tables, out: &std::path::Path) -> Result<()> {
+fn extract_live(
+    vanilla: &geckcmp_tables::Tables,
+    out: &std::path::Path,
+    allow_mismatch: bool,
+) -> Result<()> {
     let script = geckcmp_tables::live::extract_running("GECK.exe")?;
     let blocks = geckcmp_tables::live::extract_running_blocks(
         "GECK.exe",
@@ -243,6 +315,13 @@ fn extract_live(vanilla: &geckcmp_tables::Tables, out: &std::path::Path) -> Resu
         .zip(&script)
         .filter(|(a, b)| a.name != b.name || a.params != b.params)
         .count();
+    if mismatches > 0 && !allow_mismatch {
+        anyhow::bail!(
+            "the running GECK disagrees with Geck.exe on disk about {mismatches} vanilla \
+             command(s): is it another version, or is the table being read wrong? Nothing \
+             written (--allow-mismatch writes all.json anyway)"
+        );
+    }
     let named = script.iter().filter(|c| !c.name.is_empty()).count();
     let mut tables = geckcmp_tables::Tables {
         source: "running GECK.exe".into(),
@@ -275,7 +354,7 @@ fn extract_live(vanilla: &geckcmp_tables::Tables, out: &std::path::Path) -> Resu
 }
 
 #[cfg(not(windows))]
-fn extract_live(_: &geckcmp_tables::Tables, _: &std::path::Path) -> Result<()> {
+fn extract_live(_: &geckcmp_tables::Tables, _: &std::path::Path, _: bool) -> Result<()> {
     anyhow::bail!("--live needs Windows")
 }
 
@@ -314,7 +393,7 @@ fn verify(
     show: usize,
     only: Option<&str>,
     embedded: bool,
-) -> Result<()> {
+) -> Result<ExitCode> {
     use geckcmp_compiler::verify::{verify_embedded, verify_record, Outcome};
     use std::collections::BTreeMap;
     let tables = load_tables(tables)?;
@@ -355,15 +434,21 @@ fn verify(
                     .take(3)
                     .collect::<Vec<_>>()
                     .join(" ");
-                errors
-                    .entry(key)
-                    .or_default()
-                    .push(format!("{} {:08X}: {e}", rep.editor_id, rep.form_id));
+                errors.entry(sanitize(&key)).or_default().push(format!(
+                    "{} {:08X}: {}",
+                    sanitize(&rep.editor_id),
+                    rep.form_id,
+                    sanitize(&e)
+                ));
             }
-            Outcome::Mismatch { what, detail } => mismatches
-                .entry(what)
-                .or_default()
-                .push(format!("{} {:08X}: {detail}", rep.editor_id, rep.form_id)),
+            Outcome::Mismatch { what, detail } => {
+                mismatches.entry(sanitize(&what)).or_default().push(format!(
+                    "{} {:08X}: {}",
+                    sanitize(&rep.editor_id),
+                    rep.form_id,
+                    sanitize(&detail)
+                ))
+            }
         }
     }
     let mut groups: Vec<(&String, &Vec<String>, &str)> = errors
@@ -383,7 +468,23 @@ fn verify(
         // round down, so a single mismatch never shows as 100.0%
         (1000.0 * matched as f64 / total.max(1) as f64).floor() / 10.0
     );
-    Ok(())
+    Ok(verify_exit(matched, total))
+}
+
+/// `verify`'s exit status: 0 only when it checked at least one script and all matched.
+fn verify_exit(matched: usize, total: usize) -> ExitCode {
+    if total == 0 {
+        eprintln!("error: no scripts found to verify (wrong plugin, or --only matched nothing?)");
+        ExitCode::from(EXIT_NO_SCRIPTS)
+    } else if matched != total {
+        eprintln!(
+            "error: {} of {total} scripts failed to compile or differ from the stored bytecode",
+            total - matched
+        );
+        ExitCode::from(EXIT_MISMATCH)
+    } else {
+        ExitCode::SUCCESS
+    }
 }
 
 /// `<EditorID>.gek` files in `dir`, by lowercase EditorID.
@@ -668,7 +769,7 @@ fn compile(
     }
     if let Some(d) = scripts {
         for (id, fid) in newscripts::create_missing(&mut current, &name, d, &find, &extras)? {
-            println!("created {id} {fid:08X}");
+            println!("created {} {fid:08X}", sanitize(&id));
         }
     }
     let mut rewritten = std::collections::BTreeSet::new();
@@ -708,7 +809,7 @@ fn compile(
                             changed += 1;
                             rewritten.insert(edid);
                         }
-                        Err(e) => errors.push(format!("{edid}: {e}")),
+                        Err(e) => errors.push(format!("{}: {e}", sanitize(&edid))),
                     }
                 }
                 return Ok(());
@@ -727,13 +828,13 @@ fn compile(
                     rewritten.insert(edid);
                 }
                 Ok(Change::Unchanged) => {}
-                Err(e) => errors.push(format!("{edid}: {e}")),
+                Err(e) => errors.push(format!("{}: {e}", sanitize(&edid))),
             }
             Ok(())
         })?;
         if !errors.is_empty() && (changed == 0 || pass >= 20) {
             for e in &errors {
-                eprintln!("error: {e}");
+                eprintln!("error: {}", sanitize(e));
             }
             anyhow::bail!(
                 "{} script(s) failed to compile; nothing written",
@@ -760,7 +861,7 @@ fn compile(
     println!(
         "{} script(s) compiled into {name}: {}",
         rewritten.len(),
-        rewritten.iter().cloned().collect::<Vec<_>>().join(", ")
+        sanitize(&rewritten.iter().cloned().collect::<Vec<_>>().join(", "))
     );
     if dry_run {
         println!("dry run: nothing written");
@@ -769,7 +870,7 @@ fn compile(
     if !rewritten.is_empty() || out.is_some() {
         let target = out.unwrap_or(plugin);
         current.save(target)?;
-        println!("wrote {}", target.display());
+        println!("wrote {}", sanitize(&target.display().to_string()));
     }
     Ok(())
 }
@@ -779,6 +880,43 @@ mod tests {
     use super::*;
     use geckcmp_esp::{Group, Item, Plugin, Subrecord};
     use std::path::Path;
+
+    #[test]
+    fn plugin_text_cannot_start_a_workflow_command() {
+        let evil = "Evil\n::error::pwned\r::set-output name=x::y\u{1b}[0m\u{85}";
+        let clean = sanitize(evil);
+        assert_eq!(
+            clean,
+            "Evil\\x0A::error::pwned\\x0D::set-output name=x::y\\x1B[0m\\x85"
+        );
+        assert!(!clean.contains(['\n', '\r']));
+        // ordinary text, spaces and non-ASCII letters pass through
+        assert_eq!(sanitize("Caf\u{e9} Name_01"), "Caf\u{e9} Name_01");
+    }
+
+    #[test]
+    fn verify_exit_codes() {
+        assert_eq!(verify_exit(3, 3), ExitCode::SUCCESS);
+        assert_eq!(verify_exit(2, 3), ExitCode::from(EXIT_MISMATCH));
+        assert_eq!(verify_exit(0, 3), ExitCode::from(EXIT_MISMATCH));
+        assert_eq!(verify_exit(0, 0), ExitCode::from(EXIT_NO_SCRIPTS));
+    }
+
+    #[test]
+    fn new_local_folder_is_gitignored() {
+        let root = std::env::temp_dir().join(format!("geckcmp-local-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        create_output_dir(&root.join("local/tables")).unwrap();
+        let ignore = root.join("local/.gitignore");
+        assert_eq!(std::fs::read_to_string(&ignore).unwrap(), "*\n");
+        // an existing .gitignore is kept, and other folders get none
+        std::fs::write(&ignore, "mine\n").unwrap();
+        create_output_dir(&root.join("local/index")).unwrap();
+        assert_eq!(std::fs::read_to_string(&ignore).unwrap(), "mine\n");
+        create_output_dir(&root.join("other")).unwrap();
+        assert!(!root.join("other/.gitignore").exists());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 
     fn zstr(s: &str) -> Vec<u8> {
         let mut v = s.as_bytes().to_vec();

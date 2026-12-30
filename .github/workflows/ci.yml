@@ -1,12 +1,20 @@
 name: CI
 on: [push, pull_request]
+
+permissions:
+  contents: read
+
 jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
+      # pinned by SHA (the commit `stable` pointed at), so the toolchain is spelled out
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
           components: rustfmt, clippy
       - run: cargo fmt --all --check
       - run: cargo clippy --all-targets -- -D warnings
@@ -17,14 +25,19 @@ jobs:
           cargo run --release --quiet -- compile $T/ActionTest.esp --scripts $T/scripts --tables $T/tables.json --out "$RUNNER_TEMP/Compiled.esp"
           cmp "$RUNNER_TEMP/Compiled.esp" $T/Expected.esp
 
-  # the GitHub Action on both platforms, against a synthetic plugin and tables (no game data)
+  # the GitHub Action on both platforms, against a synthetic plugin and tables (no game data).
+  # Note: `uses: ./` has no action ref, so this runs the LATEST RELEASE binary, not this commit's
+  # (the compile step in `test` above is what exercises this commit's code). It tests the
+  # action.yml wiring, download and checksum check included.
   action:
     strategy:
       matrix:
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - id: verify
         uses: ./
         with:

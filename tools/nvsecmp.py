@@ -12,6 +12,7 @@ runtime, which the source doesn't define.
 """
 import argparse, glob, json, os, re, sys
 from collections import defaultdict
+from safeeval import safe_eval
 
 ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
 ap.add_argument("source", help="xNVSE checkout (the repository root)")
@@ -56,7 +57,7 @@ if m:
         name, _, val = part.partition("=")
         if val.strip():
             try:
-                i = int(eval(val.strip(), {}, tok))
+                i = int(safe_eval(val.strip(), tok))
             except Exception:
                 pass
         tok[name.strip()] = i
@@ -67,7 +68,7 @@ for _ in range(5):
     for k, v in nvse_raw.items():
         if k not in nvse:
             try:
-                nvse[k] = int(eval(v, {}, {**tok, **nvse}))
+                nvse[k] = int(safe_eval(v, {**tok, **nvse}))
             except Exception:
                 pass
 
@@ -75,7 +76,7 @@ def type_value(name):
     # a name, a number, or a combination (`kNVSEParamType_ArrayIndex | kNVSEParamType_Slice`)
     expr = re.sub(r"\b\w+::", "", name)
     try:
-        return int(eval(expr, {}, {**tok, **ptype, **nvse}))
+        return int(safe_eval(expr, {**tok, **ptype, **nvse}))
     except Exception:
         return None
 

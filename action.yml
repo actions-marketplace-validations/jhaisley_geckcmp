@@ -28,8 +28,8 @@ inputs:
     description: "verify only: fail the step unless every script matches"
     default: "true"
   version:
-    description: geckcmp release to use (a tag like v0.2.0, or `latest`)
-    default: latest
+    description: "geckcmp release to use: a tag like v0.2.1, or `latest`. Default: the release matching the ref you pinned the action at (`uses: jhaisley/geckcmp@v0.2.1` runs v0.2.1); if the action is used at a branch or a commit SHA, the latest release"
+    default: ""
   token:
     description: Token for downloading the release
     default: ${{ github.token }}
@@ -46,20 +46,42 @@ runs:
   using: composite
   steps:
     - name: Install geckcmp
+      id: install
       shell: pwsh
       env:
         GH_TOKEN: ${{ inputs.token }}
         GECKCMP_REPO: ${{ github.action_repository || 'jhaisley/geckcmp' }}
         GECKCMP_VERSION: ${{ inputs.version }}
+        GECKCMP_ACTION_REF: ${{ github.action_ref }}
       run: |
         $ErrorActionPreference = "Stop"
-        $tag = $env:GECKCMP_VERSION
-        if ($tag -eq "latest") {
-          $tag = gh release view -R $env:GECKCMP_REPO --json tagName -q .tagName
+        # a failing native command does not stop the script by itself
+        function Invoke-Gh {
+          $r = & gh @args
+          if ($LASTEXITCODE -ne 0) { throw "gh $($args -join ' ') failed (exit $LASTEXITCODE)" }
+          $r
         }
+        $tag = $env:GECKCMP_VERSION.Trim()
+        $ref = $env:GECKCMP_ACTION_REF
+        if (-not $tag) {
+          if ($ref -match '^v\d+\.\d+\.\d+$') {
+            $tag = $ref
+            "geckcmp ${tag}: following the action's own ref ($ref)"
+          } else {
+            $tag = "latest"
+            "The action's ref ('$ref') is not a vX.Y.Z release tag, so the latest geckcmp release is used. Pin the action to a release tag to pin the binary."
+          }
+        }
+        if ($tag -eq "latest") {
+          $tag = Invoke-Gh release view -R $env:GECKCMP_REPO --json tagName -q .tagName
+        }
+        if ($tag -notmatch '^[A-Za-z0-9._-]+$') { throw "bad release tag '$tag'" }
         $dir = Join-Path $env:RUNNER_TEMP "geckcmp-$tag"
         $exe = if ($IsWindows) { "geckcmp.exe" } else { "geckcmp" }
         $bin = Join-Path $dir bin
+        "build=false" | Out-File -Append -Encoding utf8 $env:GITHUB_OUTPUT
+        "tag=$tag" | Out-File -Append -Encoding utf8 $env:GITHUB_OUTPUT
+        "dir=$dir" | Out-File -Append -Encoding utf8 $env:GITHUB_OUTPUT
         # the release's binary for this platform, if it has one
         $asset = $null
         $arch = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture
@@ -67,27 +89,49 @@ runs:
           if ($IsWindows) { $asset = "*x86_64-pc-windows-msvc.zip" }
           elseif ($IsLinux) { $asset = "*x86_64-unknown-linux-musl.tar.gz" }
         }
-        if ($asset) {
-          $have = gh release view $tag -R $env:GECKCMP_REPO --json assets -q ".assets[].name"
-          if (-not ($have | Where-Object { $_ -like $asset })) { $asset = $null }
-        }
+        $have = @(Invoke-Gh release view $tag -R $env:GECKCMP_REPO --json assets -q ".assets[].name")
+        if ($asset -and -not ($have | Where-Object { $_ -like $asset })) { $asset = $null }
         if (Test-Path (Join-Path $bin $exe)) {
-          # already installed on this runner
+          # already installed (and checked) on this runner
         } elseif ($asset) {
-          gh release download $tag -R $env:GECKCMP_REPO -p $asset -D $dir --clobber
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $archive = (Get-ChildItem $dir -File | Where-Object Name -like $asset | Select-Object -First 1).FullName
-          if ($archive.EndsWith(".zip")) { Expand-Archive $archive $dir -Force } else { tar xzf $archive -C $dir }
+          Invoke-Gh release download $tag -R $env:GECKCMP_REPO -p $asset -D $dir --clobber | Out-Null
+          $archive = Get-ChildItem $dir -File | Where-Object Name -like $asset | Select-Object -First 1
+          if (-not $archive) { throw "downloaded no archive matching $asset" }
+          if ($have -contains "SHA256SUMS") {
+            Invoke-Gh release download $tag -R $env:GECKCMP_REPO -p SHA256SUMS -D $dir --clobber | Out-Null
+            $want = Get-Content (Join-Path $dir SHA256SUMS) | ForEach-Object {
+              $h, $n = $_ -split '\s+', 2
+              if ($n -and $n.TrimStart('*').Trim() -eq $archive.Name) { $h }
+            } | Select-Object -First 1
+            if (-not $want) { throw "SHA256SUMS has no entry for $($archive.Name)" }
+            $got = (Get-FileHash $archive.FullName -Algorithm SHA256).Hash
+            if ($got -ne $want) { throw "checksum mismatch for $($archive.Name): expected $want, got $got" }
+            "$($archive.Name): SHA-256 verified"
+          } else {
+            "::warning::geckcmp $tag has no SHA256SUMS file (releases before v0.2.2 have none), so the download is not verified."
+          }
+          if ($archive.Name.EndsWith(".zip")) { Expand-Archive $archive.FullName $dir -Force } else { tar xzf $archive.FullName -C $dir; if ($LASTEXITCODE -ne 0) { throw "tar failed" } }
           New-Item -ItemType Directory -Force $bin | Out-Null
           Move-Item (Get-ChildItem $dir -Recurse -File -Filter $exe | Where-Object { $_.DirectoryName -ne $bin } | Select-Object -First 1).FullName (Join-Path $bin $exe) -Force
           if (-not $IsWindows) { chmod +x (Join-Path $bin $exe) }
         } else {
-          # no prebuilt binary for this platform: build the release from source
-          cargo install --locked --git "https://github.com/$env:GECKCMP_REPO" --tag $tag --root $dir geckcmp
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # no prebuilt binary for this platform: the next step builds the release from source
+          "build=true" | Out-File -Append -Encoding utf8 $env:GITHUB_OUTPUT
         }
-        Join-Path $dir bin | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+        $bin | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
         "geckcmp $tag"
+
+    - name: Build geckcmp from source
+      if: steps.install.outputs.build == 'true'
+      shell: pwsh
+      env:
+        GECKCMP_REPO: ${{ github.action_repository || 'jhaisley/geckcmp' }}
+        GECKCMP_TAG: ${{ steps.install.outputs.tag }}
+        GECKCMP_DIR: ${{ steps.install.outputs.dir }}
+      run: |
+        $ErrorActionPreference = "Stop"
+        cargo install --locked --git "https://github.com/$env:GECKCMP_REPO" --tag $env:GECKCMP_TAG --root $env:GECKCMP_DIR geckcmp
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
     - name: Run geckcmp
       id: run
@@ -122,16 +166,28 @@ runs:
         "geckcmp $($a -join ' ')"
         $out = & geckcmp @a 2>&1 | ForEach-Object { "$_" }
         $code = $LASTEXITCODE
-        $out
-        if ($code -ne 0) { exit $code }
+        # geckcmp escapes control characters in plugin text, but never let a line of its
+        # output (an older release's, say) start a workflow command
+        $out | ForEach-Object { $_ -replace '^(\s*)::', '$1: :' }
+        # verify exits 3 when scripts differ or fail to compile: that is "fail-on-mismatch"'s
+        # business below. Any other nonzero exit (an error 1, a usage error 2, no scripts 4)
+        # fails the step.
+        if ($code -ne 0 -and -not ($command -eq "verify" -and $code -eq 3)) { exit $code }
         if ($command -eq "verify") {
           $last = $out | Where-Object { $_ -match '^(\d+)/(\d+) scripts identical' } | Select-Object -Last 1
           if (-not $last) { throw "no verify summary in geckcmp's output" }
           $null = $last -match '^(\d+)/(\d+)'
-          "matched=$($matches[1])" | Out-File -Append -Encoding utf8 $env:GITHUB_OUTPUT
-          "total=$($matches[2])" | Out-File -Append -Encoding utf8 $env:GITHUB_OUTPUT
+          $matched = [int]$matches[1]
+          $total = [int]$matches[2]
+          "matched=$matched" | Out-File -Append -Encoding utf8 $env:GITHUB_OUTPUT
+          "total=$total" | Out-File -Append -Encoding utf8 $env:GITHUB_OUTPUT
           "### geckcmp verify`n`n$last" | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
-          if ($env:GECKCMP_STRICT -eq "true" -and $matches[1] -ne $matches[2]) {
+          # releases before v0.2.2 exit 0 here, so check the counts too
+          if ($total -eq 0) {
+            "::error::geckcmp: no scripts found to verify"
+            exit 4
+          }
+          if ($env:GECKCMP_STRICT -eq "true" -and $matched -ne $total) {
             "::error::geckcmp: $last"
             exit 1
           }

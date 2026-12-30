@@ -13,6 +13,7 @@ Exits 1 when anything differs.
 """
 import argparse, glob, json, os, re, sys
 from collections import defaultdict
+from safeeval import safe_eval
 
 ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
 ap.add_argument("source", help="JohnnyGuitarNVSE checkout")
@@ -49,7 +50,7 @@ for m in re.finditer(r"enum\s+(?:class\s+)?\w*\s*(?::\s*\w+\s*)?\{(.*?)\}", allt
         k = k.strip()
         if v.strip():
             try:
-                i = int(eval(re.sub(r"\b\w+::", "", v.strip()), {}, vals))
+                i = int(safe_eval(re.sub(r"\b\w+::", "", v.strip()), vals))
             except Exception:
                 continue
         if re.fullmatch(r"\w+", k):
@@ -58,7 +59,7 @@ for m in re.finditer(r"enum\s+(?:class\s+)?\w*\s*(?::\s*\w+\s*)?\{(.*?)\}", allt
 
 def type_value(expr):
     try:
-        return int(eval(re.sub(r"\b\w+::", "", expr), {}, vals))
+        return int(safe_eval(re.sub(r"\b\w+::", "", expr), vals))
     except Exception:
         return None
 
