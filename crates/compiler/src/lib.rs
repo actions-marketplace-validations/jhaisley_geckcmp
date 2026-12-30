@@ -127,6 +127,10 @@ pub struct Compiled {
     /// with no operator before it, a `*` that ends a command's arguments...): (line, message).
     /// They compile as the GECK compiles them; a caller compiling a source file shows them.
     pub warnings: Vec<(usize, String)>,
+    /// Things worth knowing about the source that are neither errors nor likely mistakes
+    /// (`ForEachAlt` compiles here but not in the GECK): (line, message). A caller compiling a
+    /// source file shows them.
+    pub info: Vec<(usize, String)>,
 }
 
 /// What kind of script is compiled.
@@ -1459,6 +1463,14 @@ impl Compiler<'_> {
         let w = (self.line, escape(&message));
         if !self.out.warnings.contains(&w) {
             self.out.warnings.push(w);
+        }
+    }
+
+    /// Note something worth knowing about the source, at the current line.
+    pub(crate) fn info(&mut self, message: String) {
+        let i = (self.line, escape(&message));
+        if !self.out.info.contains(&i) {
+            self.out.info.push(i);
         }
     }
 

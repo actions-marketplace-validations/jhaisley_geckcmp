@@ -93,18 +93,22 @@ pub enum Change {
     Rewritten,
 }
 
-/// Lines (and messages) of a compile's warnings.
-pub type Warnings = Vec<(usize, String)>;
+/// A compile's warnings (likely mistakes) and info (worth knowing): (line, message).
+#[derive(Clone, Debug, Default)]
+pub struct Notes {
+    pub warnings: Vec<(usize, String)>,
+    pub info: Vec<(usize, String)>,
+}
 
 /// Compile `source` into `rec`. Only rewrites the record when the result differs.
 /// `fresh` numbers variables and references from scratch, as for a never-compiled script.
-/// Returns the compile's warnings with the change.
+/// Returns the compile's warnings and info with the change.
 pub fn compile_into(
     rec: &mut Record,
     source: &str,
     env: &dyn Env,
     fresh: bool,
-) -> Result<(Change, Warnings), crate::Error> {
+) -> Result<(Change, Notes), crate::Error> {
     let old = rec.subrecords().map_err(|e| crate::Error {
         line: 0,
         message: e.to_string(),
@@ -115,15 +119,19 @@ pub fn compile_into(
         prior_of(&old)
     };
     let out = compile(source, env, &prior)?;
+    let notes = Notes {
+        warnings: out.warnings.clone(),
+        info: out.info.clone(),
+    };
     let new = script_subrecords(&old, source, &out);
     if same_script(&old, &new) {
-        return Ok((Change::Unchanged, out.warnings));
+        return Ok((Change::Unchanged, notes));
     }
     rec.set_subrecords(&new).map_err(|e| crate::Error {
         line: 0,
         message: e.to_string(),
     })?;
-    Ok((Change::Rewritten, out.warnings))
+    Ok((Change::Rewritten, notes))
 }
 
 /// Equal apart from SLSD's unused bytes (uninitialized memory in GECK output), a trailing
@@ -193,7 +201,7 @@ fn result_script_only(text: &str) -> Result<(), crate::Error> {
 /// Compile embedded scripts in `rec` (terminal menu items and the like). A script with source
 /// text in `files` (by its index among the record's scripts) compiles from it, and the text
 /// replaces the stored one; with `all`, the others compile from their stored text. Returns how
-/// many were rewritten, and the warnings of the scripts compiled from `files` (each message
+/// many were rewritten, and the warnings and info of the scripts compiled from `files` (each message
 /// names its script); the record is only touched when one was rewritten.
 pub fn compile_embedded_into(
     rec: &mut Record,
@@ -201,7 +209,7 @@ pub fn compile_embedded_into(
     fresh: bool,
     files: &std::collections::HashMap<usize, String>,
     all: bool,
-) -> Result<(usize, Warnings), crate::Error> {
+) -> Result<(usize, Notes), crate::Error> {
     let err = |m: String, n: usize| crate::Error {
         line: 0,
         message: format!("embedded script {n}: {m}"),
@@ -210,7 +218,7 @@ pub fn compile_embedded_into(
     let mut new: Vec<Subrecord> = Vec::with_capacity(old.len());
     let mut at = 0;
     let mut changed = 0;
-    let mut warnings = Vec::new();
+    let mut notes = Notes::default();
     for (n, block) in crate::embedded::blocks(&old).into_iter().enumerate() {
         new.extend_from_slice(&old[at..block.start]);
         at = block.end;
@@ -240,11 +248,13 @@ pub fn compile_embedded_into(
             message: format!("embedded script {n}: {}", e.message),
         })?;
         if file.is_some() {
-            warnings.extend(
-                out.warnings
-                    .iter()
-                    .map(|(l, m)| (*l, format!("embedded script {n}: {m}"))),
-            );
+            let named = |v: &[(usize, String)]| {
+                v.iter()
+                    .map(|(l, m)| (*l, format!("embedded script {n}: {m}")))
+                    .collect::<Vec<_>>()
+            };
+            notes.warnings.extend(named(&out.warnings));
+            notes.info.extend(named(&out.info));
         }
         let built = if out.code.is_empty() {
             // nothing but comments: the GECK writes an empty header and the text, no bytecode
@@ -268,7 +278,7 @@ pub fn compile_embedded_into(
         rec.set_subrecords(&new)
             .map_err(|e| err(e.to_string(), 0))?;
     }
-    Ok((changed, warnings))
+    Ok((changed, notes))
 }
 
 #[cfg(test)]

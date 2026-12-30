@@ -781,8 +781,10 @@ fn compile(
         }
     }
     let mut rewritten = std::collections::BTreeSet::new();
-    // warnings for scripts compiled from source files, shown once (each pass repeats them)
+    // warnings and info for scripts compiled from source files, shown once (each pass repeats
+    // them)
     let mut warnings = std::collections::BTreeSet::new();
+    let mut info = std::collections::BTreeSet::new();
     // a script can read another script's variables, so compile until nothing changes. A script
     // that reads variables of a script not compiled yet fails in an early pass and succeeds in a
     // later one, so errors stop the build only once a pass makes no progress.
@@ -814,9 +816,12 @@ fn compile(
                         .editor_id()?
                         .unwrap_or_else(|| format!("{:08X}", rec.form_id));
                     match compile_embedded_into(rec, &env, fresh && pass == 1, &files, embedded) {
-                        Ok((n, w)) => {
-                            for (line, m) in w {
+                        Ok((n, notes)) => {
+                            for (line, m) in notes.warnings {
                                 warnings.insert(format!("{edid}: line {line}: {m}"));
+                            }
+                            for (line, m) in notes.info {
+                                info.insert(format!("{edid}: line {line}: {m}"));
                             }
                             if n > 0 {
                                 changed += 1;
@@ -838,11 +843,14 @@ fn compile(
                 },
             };
             match compile_into(rec, source.trim_end_matches('\0'), &env, fresh && pass == 1) {
-                Ok((change, w)) => {
+                Ok((change, notes)) => {
                     // stored text compiled as the GECK compiled it; only new source warns
                     if from_file.is_some() {
-                        for (line, m) in w {
+                        for (line, m) in notes.warnings {
                             warnings.insert(format!("{edid}: line {line}: {m}"));
+                        }
+                        for (line, m) in notes.info {
+                            info.insert(format!("{edid}: line {line}: {m}"));
                         }
                     }
                     if let Change::Rewritten = change {
@@ -885,6 +893,9 @@ fn compile(
     }
     for w in &warnings {
         eprintln!("warning: {}", sanitize(w));
+    }
+    for i in &info {
+        eprintln!("info: {}", sanitize(i));
     }
     println!(
         "{} script(s) compiled into {name}: {}",

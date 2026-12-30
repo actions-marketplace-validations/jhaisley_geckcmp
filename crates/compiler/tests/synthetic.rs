@@ -943,6 +943,30 @@ loop",
 }
 
 #[test]
+fn foreachalt_notes_that_the_geck_refuses_it() {
+    let out = build(
+        "array_var a
+int v
+ForEachAlt a v
+loop",
+        &Prior::default(),
+    );
+    assert!(out.warnings.is_empty(), "{:?}", out.warnings);
+    assert_eq!(out.info.len(), 1, "{:?}", out.info);
+    assert_eq!(out.info[0].0, 5);
+    assert!(out.info[0].1.contains("GECK"), "{:?}", out.info);
+    // foreach over an array is plain GECK syntax: nothing to say
+    let out = build(
+        "array_var a
+array_var e
+foreach e <- a
+loop",
+        &Prior::default(),
+    );
+    assert!(out.info.is_empty(), "{:?}", out.info);
+}
+
+#[test]
 fn foreach_in_parentheses() {
     let src = |s: &str| format!("array_var b\r\n{s}\r\nloop");
     assert_eq!(

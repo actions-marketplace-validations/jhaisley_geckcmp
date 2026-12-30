@@ -95,6 +95,12 @@ but is almost certainly a mistake (an operand with no operator before it, a `*` 
 command's arguments...) compiles as the GECK compiles it, with a `warning:` line for each.
 See [docs/known-differences.md](docs/known-differences.md#checks-for-new-scripts).
 
+An `info:` line notes something worth knowing that is neither an error nor a likely mistake. For
+now that is `ForEachAlt`: geckcmp compiles it in GECK syntax, but the GECK and xNVSE's own
+GECK-syntax compiler (Hot Reload, `CompileScript`) refuse it, because xNVSE's loop check before
+compiling doesn't know it. The game runs it, and it is several times faster than `foreach` over
+an array; only xNVSE's newer `name X;` script compiler writes it otherwise.
+
 ## Compiling without the game
 
 A runner doesn't need the full masters. `geckcmp index` writes a copy of each master, under the

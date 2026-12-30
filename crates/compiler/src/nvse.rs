@@ -228,6 +228,20 @@ impl Compiler<'_> {
         };
         let t = self.inline_declaration(t)?;
         let cmd = self.nvse_command(head)?;
+        if head.eq_ignore_ascii_case("foreachalt") {
+            // xNVSE's preprocessor, which checks loop structure before the GECK (or xNVSE at
+            // runtime) compiles a GECK-syntax script, only knows while and foreach: it refuses
+            // the `loop` after a ForEachAlt. Only xNVSE's newer compiler (`name X;` scripts)
+            // writes ForEachAlt; the game runs it either way.
+            self.info(
+                concat!(
+                    "ForEachAlt compiles here, but not in the GECK or through xNVSE's own ",
+                    "GECK-syntax compiler (Hot Reload, CompileScript): their loop check doesn't ",
+                    "know it. The game runs it."
+                )
+                .into(),
+            );
+        }
         let mut pos = 0;
         // the end-of-loop offset, filled in by `loop`
         let mut p = vec![0, 0, 0, 0];

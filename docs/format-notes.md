@@ -81,8 +81,9 @@ reuses the indices in the script record it replaces and numbers only new variabl
 - `ForEachAlt aSource vValue [vKey]` (0x1670): the same u32 jump target, then the arguments
   as any xNVSE command writes them (u8 count, then each sized expression). xNVSE checks that
   the second is a variable and the third a number or string variable. Taken from xNVSE's parser
-  (`Cmd_BeginLoop_Parse`, `ExpressionParser::ParseArgs`), not from GECK output: no plugin in
-  the test corpora uses it yet.
+  (`Cmd_BeginLoop_Parse`, `ExpressionParser::ParseArgs`), not from GECK output: the GECK
+  refuses ForEachAlt in GECK-syntax scripts (see known-differences.md), so only xNVSE's newer
+  compiler writes it, and no plugin in the test corpora uses it yet.
 - `Begin Function {a, b}`: block type 0x0D; after the block length: version 1, parameter count,
   then per parameter its variable index u16 and xNVSE type (0 float, 1 int, 2 string, 3 array,
   4 ref), then a 0 byte (the count of array parameters, always 0 in current xNVSE).

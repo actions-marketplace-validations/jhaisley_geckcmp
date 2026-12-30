@@ -108,3 +108,16 @@ it as the GECK does:
 - an operator where an operand belongs (`a && && b`), and two minus signs in a row (`--60`);
 - a comma right after a number in an expression (`if a == 1, b == 1`), kept in the number;
 - an axis longer than one letter (`GetAngle zang`).
+
+## Accepted where the GECK refuses
+
+`ForEachAlt aSource vValue [vKey]` (xNVSE) compiles in geckcmp, with an info line
+(`info: <EditorID>: line N: ...`) for `.gek` sources, though the GECK refuses it. Before the
+GECK, or xNVSE at runtime (Hot Reload, `CompileScript`), compiles a GECK-syntax script, xNVSE's
+preprocessor checks its loop structure against a list of loop keywords that has `while` and
+`foreach` but not `ForEachAlt`, so it rejects the `loop` that closes one ("Invalid loop
+structure"). Only xNVSE's newer compiler (`name X;` scripts) writes ForEachAlt. The bytecode is
+an ordinary xNVSE loop that the game runs: over 50,000 elements on xNVSE 6.4.5 it took 4 ms
+where `foreach` took 27 (a list array) and 6 ms where it took 30 (a map). A script that uses it
+can then only be compiled with geckcmp. Its elements must share one type: one that doesn't
+match the value variable stops the loop with an error.
