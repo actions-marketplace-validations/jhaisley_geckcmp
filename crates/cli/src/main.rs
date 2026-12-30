@@ -434,6 +434,34 @@ fn take_embedded(sources: &mut HashMap<String, String>) -> EmbeddedSources {
     out
 }
 
+/// A script source must start with `scn <its file name>`: the file name is the record's
+/// EditorID, and the GECK takes a script's EditorID from that line.
+fn check_scn_lines(sources: &HashMap<String, String>) -> Result<()> {
+    let mut bad = Vec::new();
+    for (stem, text) in sources {
+        let first = text
+            .lines()
+            .map(|l| l.split(';').next().unwrap_or_default().trim())
+            .find(|l| !l.is_empty());
+        let mut words = first.unwrap_or_default().split_whitespace();
+        let kw = words.next().unwrap_or_default();
+        let named = words.next().unwrap_or_default();
+        let is_scn = kw.eq_ignore_ascii_case("scn") || kw.eq_ignore_ascii_case("scriptname");
+        if !is_scn {
+            bad.push(format!("{stem}.gek: the first line must be `scn {stem}`"));
+        } else if !named.eq_ignore_ascii_case(stem) {
+            bad.push(format!(
+                "{stem}.gek: `scn {named}` doesn't match the file name (the file name is the EditorID)"
+            ));
+        }
+    }
+    if !bad.is_empty() {
+        bad.sort();
+        anyhow::bail!("{}", bad.join("; "));
+    }
+    Ok(())
+}
+
 /// The record names an embedded source can use: its EditorID, and its FormID in hex.
 fn record_names(rec: &geckcmp_esp::Record) -> Result<Vec<String>> {
     let mut names = vec![format!("{:08x}", rec.form_id)];
@@ -521,6 +549,7 @@ fn compile(
         None => Default::default(),
     };
     let embedded_files = take_embedded(&mut sources);
+    check_scn_lines(&sources)?;
     let name = plugin
         .file_name()
         .unwrap_or_default()

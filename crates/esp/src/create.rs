@@ -120,12 +120,25 @@ impl Plugin {
         if own > 0xFE {
             bail!("too many masters for a FormID index");
         }
+        // the plugin's own records: any high byte at or above the master count is its own, as
+        // the game reads it (some plugins hold records saved with a stale high byte)
         let mut taken = std::collections::HashSet::new();
+        let mut highest = 0;
         self.for_each_record(&mut |r| {
-            taken.insert(r.form_id);
+            if r.form_id >> 24 >= own {
+                let low = r.form_id & 0x00FF_FFFF;
+                taken.insert(low);
+                highest = highest.max(low);
+            }
         });
-        let mut low = (self.next_object_id()? & 0x00FF_FFFF).max(FIRST_OBJECT_ID);
-        while taken.contains(&((own << 24) | low)) {
+        // HEDR's next ID is often stale (at or below records the plugin already has); start
+        // after the highest own record then, so FormIDs a deleted record may have used, which
+        // saves and other plugins can still refer to, aren't handed out again
+        let hedr_next = self.next_object_id()?;
+        let mut low = (hedr_next & 0x00FF_FFFF)
+            .max(highest + 1)
+            .max(FIRST_OBJECT_ID);
+        while taken.contains(&low) {
             low += 1;
         }
         if low > 0x00FF_FFFF {
@@ -135,7 +148,9 @@ impl Plugin {
         // flags 0; the form version is the one the GECK writes for this game (15)
         let rec = Record::new(sig, 0, form_id, [0, 0, 0, 0, 15, 0, 0, 0], subs)?;
         let new_group = self.add_to_group(rec)?;
-        self.update_hedr(Some(low + 1), 1 + u32::from(new_group))?;
+        // the DLC masters keep a high byte (0xFF) in HEDR's next ID: leave it as it was
+        let next = (hedr_next & 0xFF00_0000) | (low + 1);
+        self.update_hedr(Some(next), 1 + u32::from(new_group))?;
         Ok(form_id)
     }
 }
@@ -219,5 +234,37 @@ mod tests {
         let mut p = plugin_with(0x0800, &[b"GLOB"]);
         p.create_record(b"QUST", &[]).unwrap();
         assert_eq!(labels(&p), ["GLOB", "QUST"]);
+    }
+
+    #[test]
+    fn own_records_with_a_stale_high_byte_are_taken() {
+        // one master, so 01 is the plugin's own index; a record saved as 02000801 is its own too
+        let mut p = plugin_with(0x0800, &[b"MISC"]);
+        if let Item::Group(g) = &mut p.groups[0] {
+            g.items.push(Item::Record(
+                Record::new(b"MISC", 0, 0x0200_0801, [0; 8], &[]).unwrap(),
+            ));
+        }
+        let fid = p.create_record(b"SCPT", &[]).unwrap();
+        assert_eq!(fid, 0x0100_0802);
+    }
+
+    #[test]
+    fn stale_hedr_starts_after_the_highest_own_record() {
+        let mut p = plugin_with(0x0900, &[b"MISC"]);
+        if let Item::Group(g) = &mut p.groups[0] {
+            g.items.push(Item::Record(
+                Record::new(b"MISC", 0, 0x0100_5000, [0; 8], &[]).unwrap(),
+            ));
+        }
+        assert_eq!(p.create_record(b"SCPT", &[]).unwrap(), 0x0100_5001);
+        assert_eq!(p.next_object_id().unwrap(), 0x5002);
+    }
+
+    #[test]
+    fn hedr_high_byte_is_kept() {
+        let mut p = plugin_with(0xFF00_0AC6, &[b"MISC"]);
+        assert_eq!(p.create_record(b"SCPT", &[]).unwrap(), 0x0100_0AC6);
+        assert_eq!(p.next_object_id().unwrap(), 0xFF00_0AC7);
     }
 }

@@ -27,40 +27,73 @@ fn script_sources(dir: &Path) -> Result<Vec<(String, String)>> {
             .unwrap_or_default()
             .to_string_lossy()
             .into_owned();
-        // an EditorID is letters, digits and underscores; `Name.0` and the like are not scripts
+        // an EditorID is letters, digits and underscores; `Name.0` (an embedded script's
+        // source) is handled elsewhere, anything else is skipped with a warning
         if stem.is_empty() || !stem.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+            let embedded = stem
+                .rsplit_once('.')
+                .is_some_and(|(_, n)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+            if !embedded {
+                eprintln!(
+                    "warning: {} skipped: a script's file name is its EditorID (letters, digits, _)",
+                    path.display()
+                );
+            }
             continue;
         }
         let bytes = std::fs::read(&path)?;
         out.push((stem, bytes.iter().map(|&b| b as char).collect()));
     }
     out.sort();
+    // on a case-sensitive file system two files can name the same EditorID
+    if let Some((a, b)) = case_duplicate(out.iter().map(|(s, _)| s.as_str())) {
+        bail!("{a}.gek and {b}.gek name the same script (EditorIDs ignore case)");
+    }
     Ok(out)
+}
+
+/// Two names that differ only in case, if any.
+fn case_duplicate<'a>(names: impl Iterator<Item = &'a str>) -> Option<(&'a str, &'a str)> {
+    let mut seen: HashMap<String, &str> = HashMap::new();
+    for n in names {
+        if let Some(prev) = seen.insert(n.to_lowercase(), n) {
+            return Some((prev, n));
+        }
+    }
+    None
+}
+
+/// The `; geckcmp: <type>` directive, wherever its comment sits on a line.
+fn type_directive(source: &str) -> Result<Option<u16>> {
+    for line in source.lines() {
+        let Some((_, comment)) = line.split_once(';') else {
+            continue;
+        };
+        let comment = comment.trim().to_lowercase();
+        if let Some(kind) = comment.strip_prefix("geckcmp:") {
+            return match kind.trim() {
+                "object" => Ok(Some(SCRIPT_OBJECT)),
+                "quest" => Ok(Some(SCRIPT_QUEST)),
+                "effect" => Ok(Some(SCRIPT_EFFECT)),
+                other => bail!("unknown script type `{other}` (use object, quest or effect)"),
+            };
+        }
+    }
+    Ok(None)
 }
 
 /// The script type for a new record: `; geckcmp: quest|object|effect` forces one, else an
 /// effect script is recognized by its `ScriptEffectStart/Update/Finish` block, else object.
 pub fn script_type(source: &str) -> Result<u16> {
-    let mut effect = false;
-    for line in source.lines() {
-        let line = line.trim().to_lowercase();
-        if let Some(comment) = line.strip_prefix(';') {
-            if let Some(kind) = comment.trim().strip_prefix("geckcmp:") {
-                return match kind.trim() {
-                    "object" => Ok(SCRIPT_OBJECT),
-                    "quest" => Ok(SCRIPT_QUEST),
-                    "effect" => Ok(SCRIPT_EFFECT),
-                    other => bail!("unknown script type `{other}` (use object, quest or effect)"),
-                };
-            }
-        } else if let Some(rest) = line.strip_prefix("begin") {
-            if rest.starts_with(char::is_whitespace)
-                && rest.trim_start().starts_with("scripteffect")
-            {
-                effect = true;
-            }
-        }
+    if let Some(t) = type_directive(source)? {
+        return Ok(t);
     }
+    let effect = source.lines().any(|line| {
+        let line = line.trim().to_lowercase();
+        line.strip_prefix("begin").is_some_and(|rest| {
+            rest.starts_with(char::is_whitespace) && rest.trim_start().starts_with("scripteffect")
+        })
+    });
     Ok(if effect { SCRIPT_EFFECT } else { SCRIPT_OBJECT })
 }
 
@@ -93,6 +126,7 @@ pub fn create_missing(
     masters.push((name.to_string(), current.clone()));
     let lo = LoadOrder::from_parts(masters, extras.to_vec())?;
     let mut missing = Vec::new();
+    let mut retype: Vec<(String, u16)> = Vec::new();
     for (id, text) in &sources {
         if let Some(sig) = own.get(&id.to_lowercase()) {
             if sig != b"SCPT" {
@@ -100,7 +134,21 @@ pub fn create_missing(
                     "{id} is a {} record in {name}, not a script",
                     geckcmp_esp::sig_str(sig)
                 ));
+            } else {
+                match type_directive(text) {
+                    Ok(Some(t)) => retype.push((id.to_lowercase(), t)),
+                    Ok(None) => {}
+                    Err(e) => bad.push(format!("{id}: {e}")),
+                }
             }
+            continue;
+        }
+        // a name that is all hex digits reads as a FormID (in scripts, and in
+        // `<FormID>.<n>.gek` names), so the GECK's own lookup would not find the script
+        if id.bytes().all(|b| b.is_ascii_hexdigit()) {
+            bad.push(format!(
+                "{id}: an EditorID of only hex digits reads as a FormID; rename the file"
+            ));
             continue;
         }
         if let Some(info) = lo.lookup_all(id).last() {
@@ -127,6 +175,31 @@ pub fn create_missing(
             eprintln!("error: {b}");
         }
         bail!("{} script source(s) cannot get a new record", bad.len());
+    }
+    // `; geckcmp: <type>` also sets the type of a script record that already exists
+    if !retype.is_empty() {
+        current.for_each_record_mut(&mut |r| {
+            if &r.sig != b"SCPT" {
+                return Ok(());
+            }
+            let Some(edid) = r.editor_id()? else {
+                return Ok(());
+            };
+            let Some((_, t)) = retype.iter().find(|(id, _)| *id == edid.to_lowercase()) else {
+                return Ok(());
+            };
+            let mut subs = r.subrecords()?;
+            if let Some(schr) = subs
+                .iter_mut()
+                .find(|s| &s.sig == b"SCHR" && s.data.len() >= 18)
+            {
+                if schr.data[16..18] != t.to_le_bytes() {
+                    schr.data[16..18].copy_from_slice(&t.to_le_bytes());
+                    r.set_subrecords(&subs)?;
+                }
+            }
+            Ok(())
+        })?;
     }
     let mut created = Vec::new();
     for (id, kind) in missing {
@@ -485,5 +558,104 @@ mod tests {
 
     fn find_edid<'a>(p: &'a Plugin, edid: &str) -> Option<&'a geckcmp_esp::Record> {
         find(p, edid)
+    }
+
+    #[test]
+    fn names_differing_only_in_case_are_one_script() {
+        let names = ["DupX", "Other", "dupx"];
+        assert_eq!(
+            case_duplicate(names.iter().copied()),
+            Some(("DupX", "dupx"))
+        );
+        assert_eq!(case_duplicate(["A", "B"].iter().copied()), None);
+    }
+
+    #[test]
+    fn type_directive_after_code_counts() {
+        assert_eq!(
+            script_type(
+                "scn Q ; geckcmp: quest
+"
+            )
+            .unwrap(),
+            SCRIPT_QUEST
+        );
+        assert!(script_type(
+            "scn Q
+; geckcmp: banana
+"
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn type_directive_retypes_an_existing_record() {
+        let r = run(
+            &[gek(
+                "ActionTestScript",
+                "; geckcmp: quest
+short iCount
+float fTotal
+begin GameMode
+end
+",
+            )],
+            |_| {},
+            Mode::default(),
+        );
+        r.result.unwrap();
+        let out = r.out.unwrap();
+        let rec = find(&out, "ActionTestScript").unwrap();
+        let subs = rec.subrecords().unwrap();
+        let schr = subs.iter().find(|s| &s.sig == b"SCHR").unwrap();
+        assert_eq!(schr.data[16..18], SCRIPT_QUEST.to_le_bytes());
+    }
+
+    #[test]
+    fn hex_only_editor_id_is_refused() {
+        let r = run(
+            &[gek(
+                "BEEF01",
+                "begin GameMode
+end
+",
+            )],
+            |_| {},
+            Mode::default(),
+        );
+        let err = format!("{:#}", r.result.unwrap_err());
+        assert!(err.contains("cannot get a new record"), "{err}");
+        assert!(r.out.is_none());
+    }
+
+    #[test]
+    fn scn_line_must_name_the_file() {
+        let wrong = run(
+            &[(
+                "Bar.gek".into(),
+                "scn Foo
+begin GameMode
+end
+"
+                .into(),
+            )],
+            |_| {},
+            Mode::default(),
+        );
+        let err = wrong.result.unwrap_err().to_string();
+        assert!(err.contains("`scn Foo` doesn't match"), "{err}");
+        let none = run(
+            &[(
+                "Bar.gek".into(),
+                "begin GameMode
+end
+"
+                .into(),
+            )],
+            |_| {},
+            Mode::default(),
+        );
+        let err = none.result.unwrap_err().to_string();
+        assert!(err.contains("first line must be `scn bar`"), "{err}");
     }
 }
