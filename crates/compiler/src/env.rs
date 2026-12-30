@@ -59,8 +59,10 @@ pub struct FormOrigin {
 }
 
 /// An Env that picks the command a record was compiled with when xNVSE has since replaced it:
-/// the old one stays as `Name_OLD` (CallAfterSeconds was 0x1622, now 0x1641), and a record whose
-/// bytecode has the old opcode but not the new one was compiled with the old.
+/// the old one stays as `Name_OLD` (CallAfterSeconds was 0x1622, now 0x1641), or, for a JIP LN
+/// command xNVSE took the name of, as `JIP_Name` (xNVSE 6.4.6 added `ar_Cat` at 0x167E and
+/// renamed JIP's at 0x22C0). A record whose bytecode has the old opcode but not the new one was
+/// compiled with the old.
 pub struct Versioned<'a> {
     inner: &'a dyn Env,
     code: &'a [u8],
@@ -80,10 +82,14 @@ impl<'a> Versioned<'a> {
 impl Env for Versioned<'_> {
     fn command(&self, name: &str) -> Option<&Command> {
         let cmd = self.inner.command(name)?;
-        match self.inner.command(&format!("{name}_OLD")) {
-            Some(old) if self.uses(old) && !self.uses(cmd) => Some(old),
-            _ => Some(cmd),
+        if self.uses(cmd) {
+            return Some(cmd);
         }
+        [format!("{name}_OLD"), format!("JIP_{name}")]
+            .iter()
+            .filter_map(|n| self.inner.command(n))
+            .find(|old| old.opcode != cmd.opcode && self.uses(old))
+            .or(Some(cmd))
     }
     fn block(&self, name: &str) -> Option<&Command> {
         self.inner.block(name)

@@ -36,6 +36,7 @@ const T_GLOBAL: u32 = 0x0100_0816;
 const OP_GIVE: u16 = 0x1200;
 const OP_PING: u16 = 0x1201;
 const OP_PING_OLD: u16 = 0x1299;
+const OP_PING_JIP: u16 = 0x1298;
 const OP_STAT: u16 = 0x1202;
 const OP_MSG: u16 = 0x1203;
 const OP_LOOKUP: u16 = 0x1204;
@@ -146,6 +147,8 @@ impl Mock {
             ),
             // what TestPing was before a newer version replaced it, like CallAfterSeconds_OLD
             command("TestPing_OLD", OP_PING_OLD, vec![], ParseKind::Vanilla),
+            // a JIP LN command xNVSE later took the name of, like JIP_ar_Cat
+            command("JIP_TestPing", OP_PING_JIP, vec![], ParseKind::Vanilla),
             // a string and an xNVSE double (type 0x2C), like JIP's AuxVarSetFlt
             command(
                 "TestSetDouble",
@@ -986,6 +989,25 @@ fn replaced_command_follows_the_record() {
     };
     let c = build("TestPing", &prior).code;
     assert!(has(&c, &OP_PING_OLD.to_le_bytes()), "{c:02x?}");
+}
+
+#[test]
+fn command_renamed_for_jip_follows_the_record() {
+    // xNVSE 6.4.6 added its own ar_Cat and renamed JIP LN's to JIP_ar_Cat: a record compiled
+    // before that has JIP's opcode
+    let prior = Prior {
+        code: OP_PING_JIP.to_le_bytes().to_vec(),
+        ..Default::default()
+    };
+    let c = build("TestPing", &prior).code;
+    assert!(has(&c, &OP_PING_JIP.to_le_bytes()), "{c:02x?}");
+    // one compiled with the new command keeps it
+    let prior = Prior {
+        code: OP_PING.to_le_bytes().to_vec(),
+        ..Default::default()
+    };
+    let c = build("TestPing", &prior).code;
+    assert!(has(&c, &OP_PING.to_le_bytes()), "{c:02x?}");
 }
 
 #[test]
