@@ -395,22 +395,25 @@ mod tests {
 
     #[test]
     fn numbered_stems_are_not_script_sources() {
+        // `X.<n>.gek` is an embedded script's source, never a new script record: with no
+        // record of that name holding embedded scripts, the compile stops instead
         let r = run(
             &[
-                gek("Real", "begin GameMode\nend\n"),
-                ("NoSuchTerminal.0.gek".into(), "scn x\r\n".into()),
-                ("0014DDD7.2.gek".into(), "scn x\r\n".into()),
+                gek("Real", "begin GameMode
+end
+"),
+                ("NoSuchTerminal.0.gek".into(), "scn x
+".into()),
+                ("0014DDD7.2.gek".into(), "scn x
+".into()),
             ],
             |_| {},
             Mode::default(),
         );
-        r.result.unwrap();
-        let out = r.out.unwrap();
-        assert!(find(&out, "Real").is_some());
-        assert!(find(&out, "NoSuchTerminal.0").is_none());
-        assert!(find(&out, "NoSuchTerminal").is_none());
-        assert!(find(&out, "0014DDD7").is_none());
-        assert!(find(&out, "0014DDD7.2").is_none());
+        let err = r.result.unwrap_err().to_string();
+        assert!(err.contains("nosuchterminal.<n>.gek"), "{err}");
+        assert!(err.contains("0014ddd7.<n>.gek"), "{err}");
+        assert!(r.out.is_none(), "nothing is written");
     }
 
     #[test]
