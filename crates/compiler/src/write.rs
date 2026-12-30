@@ -159,6 +159,33 @@ fn same_script(a: &[Subrecord], b: &[Subrecord]) -> bool {
     norm(a) == norm(b)
 }
 
+/// A result script (a menu item's, a dialogue line's, a quest stage's) is statements only: the
+/// GECK gives it no `scn` line, no variables of its own and no Begin blocks. Text written for
+/// one in a file is checked for that, since the compiler would take a whole script.
+fn result_script_only(text: &str) -> Result<(), crate::Error> {
+    for (i, line) in text.lines().enumerate() {
+        let word = crate::lexer::strip_comment(line)
+            .split_whitespace()
+            .next()
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        let what = match word.as_str() {
+            "scn" | "scriptname" => "a `scn` line",
+            "begin" | "end" => "Begin blocks",
+            w if crate::VarKind::from_keyword(w).is_some() => "variables of its own",
+            _ => continue,
+        };
+        return Err(crate::Error {
+            line: i + 1,
+            message: format!(
+                "a result script can't have {what}: write just its statements (use a quest's \
+                 variables, `set Quest.var to ...`)"
+            ),
+        });
+    }
+    Ok(())
+}
+
 /// Compile embedded scripts in `rec` (terminal menu items and the like). A script with source
 /// text in `files` (by its index among the record's scripts) compiles from it, and the text
 /// replaces the stored one; with `all`, the others compile from their stored text. Returns how
@@ -183,7 +210,14 @@ pub fn compile_embedded_into(
         at = block.end;
         let parts = &old[block.clone()];
         let stored = all.then(|| crate::embedded::source(parts)).flatten();
-        let Some(source) = files.get(&n).cloned().or(stored) else {
+        let file = files.get(&n);
+        if let Some(text) = file {
+            result_script_only(text).map_err(|e| crate::Error {
+                line: e.line,
+                message: format!("embedded script {n}: {}", e.message),
+            })?;
+        }
+        let Some(source) = file.cloned().or(stored) else {
             new.extend_from_slice(parts);
             continue;
         };
@@ -196,7 +230,16 @@ pub fn compile_embedded_into(
             line: e.line,
             message: format!("embedded script {n}: {}", e.message),
         })?;
-        let built = script_subrecords(parts, &source, &out);
+        let built = if out.code.is_empty() {
+            // nothing but comments: the GECK writes an empty header and the text, no bytecode
+            // and no references
+            vec![
+                Subrecord::new(b"SCHR", vec![0; 20]),
+                Subrecord::new(b"SCTX", source.chars().map(|c| c as u32 as u8).collect()),
+            ]
+        } else {
+            script_subrecords(parts, &source, &out)
+        };
         if same_script(parts, &built) {
             new.extend_from_slice(parts);
         } else {
@@ -210,4 +253,15 @@ pub fn compile_embedded_into(
             .map_err(|e| err(e.to_string(), 0))?;
     }
     Ok(changed)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn result_scripts_are_statements_only() {
+        assert!(super::result_script_only("set Q.x to 1 ; begin here").is_ok());
+        for bad in ["scn Foo", "short x", "Begin GameMode", "\r\n  end"] {
+            assert!(super::result_script_only(bad).is_err(), "{bad}");
+        }
+    }
 }

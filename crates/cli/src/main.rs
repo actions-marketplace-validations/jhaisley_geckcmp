@@ -396,8 +396,8 @@ fn sources(dir: &std::path::Path) -> Result<std::collections::HashMap<String, St
             .is_some_and(|e| e.eq_ignore_ascii_case("gek"))
         {
             let bytes = std::fs::read(&path)?;
-            // scripts are 8-bit text; keep every byte as one character
-            let text: String = bytes.iter().map(|&b| b as char).collect();
+            let text =
+                decode_source(&bytes).map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?;
             let stem = path
                 .file_stem()
                 .unwrap_or_default()
@@ -409,12 +409,68 @@ fn sources(dir: &std::path::Path) -> Result<std::collections::HashMap<String, St
     Ok(map)
 }
 
+/// A source file's text as the GECK stores it: 8-bit Windows-1252, one byte per character.
+/// A UTF-8 file (an editor's default) is converted, and a byte-order mark dropped; a file that
+/// isn't UTF-8 is taken as Windows-1252 already.
+fn decode_source(bytes: &[u8]) -> Result<String> {
+    let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
+    let Ok(utf8) = std::str::from_utf8(bytes) else {
+        return Ok(bytes.iter().map(|&b| b as char).collect());
+    };
+    utf8.chars()
+        .map(|c| {
+            to_1252(c)
+                .map(char::from)
+                .ok_or_else(|| anyhow::anyhow!("`{c}` can't be written in a script (Windows-1252)"))
+        })
+        .collect()
+}
+
+/// The Windows-1252 byte for a character, if it has one.
+fn to_1252(c: char) -> Option<u8> {
+    // 0x80-0x9F are typographic characters in Windows-1252, not control codes
+    const HIGH: [(char, u8); 27] = [
+        ('\u{20AC}', 0x80),
+        ('\u{201A}', 0x82),
+        ('\u{0192}', 0x83),
+        ('\u{201E}', 0x84),
+        ('\u{2026}', 0x85),
+        ('\u{2020}', 0x86),
+        ('\u{2021}', 0x87),
+        ('\u{02C6}', 0x88),
+        ('\u{2030}', 0x89),
+        ('\u{0160}', 0x8A),
+        ('\u{2039}', 0x8B),
+        ('\u{0152}', 0x8C),
+        ('\u{017D}', 0x8E),
+        ('\u{2018}', 0x91),
+        ('\u{2019}', 0x92),
+        ('\u{201C}', 0x93),
+        ('\u{201D}', 0x94),
+        ('\u{2022}', 0x95),
+        ('\u{2013}', 0x96),
+        ('\u{2014}', 0x97),
+        ('\u{02DC}', 0x98),
+        ('\u{2122}', 0x99),
+        ('\u{0161}', 0x9A),
+        ('\u{203A}', 0x9B),
+        ('\u{0153}', 0x9C),
+        ('\u{017E}', 0x9E),
+        ('\u{0178}', 0x9F),
+    ];
+    match c as u32 {
+        0..=0x7F | 0xA0..=0xFF => Some(c as u32 as u8),
+        _ => HIGH.iter().find(|(h, _)| *h == c).map(|(_, b)| *b),
+    }
+}
+
 /// Embedded-script sources, by lowercase record name (EditorID, or FormID in hex) and script
 /// index: the `<Record>.<n>.gek` entries of `sources`, which are taken out of it.
 type EmbeddedSources = HashMap<String, HashMap<usize, String>>;
 
-fn take_embedded(sources: &mut HashMap<String, String>) -> EmbeddedSources {
-    let keys: Vec<String> = sources.keys().cloned().collect();
+fn take_embedded(sources: &mut HashMap<String, String>) -> Result<EmbeddedSources> {
+    let mut keys: Vec<String> = sources.keys().cloned().collect();
+    keys.sort();
     let mut out = EmbeddedSources::new();
     for key in keys {
         let Some((record, digits)) = key.rsplit_once('.') else {
@@ -423,15 +479,33 @@ fn take_embedded(sources: &mut HashMap<String, String>) -> EmbeddedSources {
         if record.is_empty() || digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
             continue;
         }
-        let Ok(n) = digits.parse::<usize>() else {
-            continue;
+        // one spelling per script: `.00` and `.0` would both be script 0
+        let Some(n) = digits
+            .parse::<usize>()
+            .ok()
+            .filter(|n| n.to_string() == digits)
+        else {
+            anyhow::bail!("{key}.gek: write the script number without leading zeros");
+        };
+        // a FormID may be written without its leading zeros
+        let record = if record.len() <= 8 && record.bytes().all(|b| b.is_ascii_hexdigit()) {
+            format!("{:08x}", u32::from_str_radix(record, 16).unwrap())
+        } else {
+            record.to_string()
         };
         // a result box holds just its lines; a file usually ends with a line break
         let text = sources.remove(&key).unwrap();
-        let text = text.trim_end_matches(['\r', '\n']).to_string();
-        out.entry(record.to_string()).or_default().insert(n, text);
+        let text = text.trim_end().to_string();
+        if out
+            .entry(record.clone())
+            .or_default()
+            .insert(n, text)
+            .is_some()
+        {
+            anyhow::bail!("{key}.gek: another file is the source of {record}'s script {n} too");
+        }
     }
-    out
+    Ok(out)
 }
 
 /// A script source must start with `scn <its file name>`: the file name is the record's
@@ -466,7 +540,10 @@ fn check_scn_lines(sources: &HashMap<String, String>) -> Result<()> {
 fn record_names(rec: &geckcmp_esp::Record) -> Result<Vec<String>> {
     let mut names = vec![format!("{:08x}", rec.form_id)];
     if let Some(e) = rec.editor_id()? {
-        names.insert(0, e.to_lowercase());
+        let e = e.to_lowercase();
+        if e != names[0] {
+            names.insert(0, e);
+        }
     }
     Ok(names)
 }
@@ -475,6 +552,7 @@ fn record_names(rec: &geckcmp_esp::Record) -> Result<Vec<String>> {
 /// fail: a record can't be given new scripts, only new text for the ones it has.
 fn check_embedded(plugin: &geckcmp_esp::Plugin, files: &EmbeddedSources) -> Result<()> {
     let mut found: HashMap<&str, usize> = HashMap::new();
+    let mut matches: HashMap<&str, Vec<u32>> = HashMap::new();
     let mut problems = Vec::new();
     plugin.for_each_record(&mut |rec| {
         if &rec.sig == b"SCPT" {
@@ -495,6 +573,7 @@ fn check_embedded(plugin: &geckcmp_esp::Plugin, files: &EmbeddedSources) -> Resu
                 .unwrap_or(0);
             let (key, sources) = files.get_key_value(name.as_str()).unwrap();
             found.insert(key, count);
+            matches.entry(key).or_default().push(rec.form_id);
             for n in sources.keys().filter(|&&n| n >= count) {
                 problems.push(format!(
                     "{key}.{n}.gek: the record has {count} embedded script(s), numbered from 0"
@@ -502,9 +581,23 @@ fn check_embedded(plugin: &geckcmp_esp::Plugin, files: &EmbeddedSources) -> Resu
             }
         }
     });
+    // one name, one record: an EditorID two records share (or one equal to another record's
+    // FormID) would rewrite both
+    for (key, ids) in &matches {
+        if ids.len() > 1 {
+            let ids: Vec<String> = ids.iter().map(|i| format!("{i:08X}")).collect();
+            problems.push(format!(
+                "{key}.<n>.gek: names {} records ({}); use the FormID",
+                ids.len(),
+                ids.join(", ")
+            ));
+        }
+    }
     for key in files.keys().filter(|k| !found.contains_key(k.as_str())) {
         problems.push(format!(
-            "{key}.<n>.gek: no record of that EditorID or FormID in the plugin holds embedded scripts"
+            "{key}.<n>.gek: no record of that EditorID or FormID in the plugin holds embedded \
+             scripts (the FormID as stored in the plugin: its own records start with its master \
+             count, not a load-order index)"
         ));
     }
     if !problems.is_empty() {
@@ -548,7 +641,7 @@ fn compile(
         Some(d) => sources(d)?,
         None => Default::default(),
     };
-    let embedded_files = take_embedded(&mut sources);
+    let embedded_files = take_embedded(&mut sources)?;
     check_scn_lines(&sources)?;
     let name = plugin
         .file_name()
@@ -815,6 +908,7 @@ mod tests {
         let src = dir.join("src");
         std::fs::create_dir_all(&src).unwrap();
         plugin.save(dir.join("Test.esp")).unwrap();
+        std::fs::write(src.join("TestTerminal.0.gek"), "; nothing here\r\n").unwrap();
         std::fs::write(
             src.join("TestTerminal.1.gek"),
             "set ActionTestQuest.iCount to 3\r\n",
@@ -836,23 +930,70 @@ mod tests {
         let first = run("Out.esp");
         let out = Plugin::load(dir.join("Out.esp"));
         // by FormID, for a script that isn't there
+        std::fs::remove_file(src.join("TestTerminal.0.gek")).unwrap();
         std::fs::remove_file(src.join("TestTerminal.1.gek")).unwrap();
         std::fs::write(src.join(format!("{term_id:08X}.2.gek")), "x").unwrap();
         let missing = run("Out2.esp");
         std::fs::remove_dir_all(&dir).unwrap();
         first.unwrap();
         let mut texts = Vec::new();
+        let mut scda = 0;
         out.unwrap().for_each_record(&mut |r| {
             if &r.sig == b"TERM" {
                 for s in r.subrecords().unwrap() {
-                    if &s.sig == b"SCTX" {
-                        texts.push(String::from_utf8_lossy(&s.data).into_owned());
+                    match &s.sig {
+                        b"SCTX" => texts.push(String::from_utf8_lossy(&s.data).into_owned()),
+                        b"SCDA" => scda += 1,
+                        _ => {}
                     }
                 }
             }
         });
-        assert_eq!(texts, vec!["set ActionTestQuest.iCount to 3"]);
+        assert_eq!(
+            texts,
+            vec!["; nothing here", "set ActionTestQuest.iCount to 3"]
+        );
+        // the comment-only script has no bytecode, as the GECK writes it
+        assert_eq!(scda, 1);
         let err = missing.unwrap_err().to_string();
         assert!(err.contains("2 embedded script(s)"), "{err}");
+    }
+
+    #[test]
+    fn source_text_is_windows_1252() {
+        // a UTF-8 file with a byte-order mark and typographic quotes
+        let text = decode_source("\u{FEFF}say \u{201C}caf\u{E9}\u{201D}".as_bytes()).unwrap();
+        let bytes: Vec<u8> = text.chars().map(|c| c as u32 as u8).collect();
+        assert_eq!(bytes, b"say \x93caf\xE9\x94");
+        // not UTF-8: already 8-bit, kept byte for byte
+        assert_eq!(decode_source(b"caf\xE9").unwrap(), "caf\u{E9}");
+        assert!(decode_source("\u{4E2D}".as_bytes()).is_err());
+    }
+
+    #[test]
+    fn embedded_file_names() {
+        let mut sources: HashMap<String, String> = [
+            ("aaterminal.0", "a\r\n  \r\n"),
+            ("b86a4.1", "b"),
+            ("realscript", "scn RealScript"),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+        let files = take_embedded(&mut sources).unwrap();
+        assert_eq!(files["aaterminal"][&0], "a");
+        // a FormID without its leading zeros
+        assert_eq!(files["000b86a4"][&1], "b");
+        assert_eq!(sources.len(), 1, "script sources stay");
+
+        let dup = |names: &[&str]| {
+            let mut m: HashMap<String, String> = names
+                .iter()
+                .map(|n| (n.to_string(), String::new()))
+                .collect();
+            take_embedded(&mut m).unwrap_err().to_string()
+        };
+        assert!(dup(&["x.00"]).contains("leading zeros"));
+        assert!(dup(&["b86a4.0", "000b86a4.0"]).contains("too"));
     }
 }
