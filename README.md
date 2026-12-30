@@ -36,12 +36,35 @@ geckcmp extract --live              # also read the full table (xNVSE + plugins)
 geckcmp verify FalloutNV.esm        # compile every script, compare with the GECK's bytecode
 geckcmp compile My.esp --scripts src/   # compile every script (from src/<EditorID>.gek, else the
                                         # stored source) and write the results into the plugin
+                                        # a src/<EditorID>.gek with no record in the plugin gets a
+                                        # new script record (see "New scripts" below)
 geckcmp compile My.esp --dry-run        # report what would change, write nothing
 geckcmp compile My.esp --embedded       # also the scripts inside other records (terminal menu
                                         # items, dialogue and quest-stage results), from their text
 geckcmp verify FalloutNV.esm --embedded # check those embedded scripts against the GECK's
 geckcmp index FalloutNV.esm DeadMoney.esm ...   # small copies of masters for compiling elsewhere
 ```
+
+### New scripts
+
+A `src/<EditorID>.gek` whose EditorID no record of the plugin has gets a new SCPT record, so a
+mod's scripts can live entirely in files. `compile` prints `created <EditorID> <FormID>` for each
+(with `--dry-run` too, which writes nothing). The record takes the next free FormID from the
+plugin's header (and bumps it), and goes in the plugin's SCPT group, which is created where the
+GECK keeps it if the plugin has none. Other scripts in the same run can refer to the new one by
+EditorID (`call NewFn`).
+
+The script type is `effect` when the source has a `ScriptEffectStart`, `ScriptEffectUpdate` or
+`ScriptEffectFinish` block, otherwise `object`. A line comment forces it:
+
+```
+; geckcmp: quest
+```
+
+(`object` and `effect` work too.) If a master already defines a script with that EditorID,
+or the EditorID belongs to a record that is not a script, compile stops with an error: override
+the script in the plugin first, as the GECK or xEdit would. Files named like `Name.0.gek` are
+sources for embedded scripts, not script records.
 
 ## Compiling without the game
 

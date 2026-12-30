@@ -7,6 +7,7 @@ use anyhow::{bail, Context, Result};
 use std::io::{Read, Write};
 use std::path::Path;
 
+pub mod create;
 pub mod loadorder;
 
 /// Record flag: the record body is zlib-compressed (u32 decompressed size, then the stream).
