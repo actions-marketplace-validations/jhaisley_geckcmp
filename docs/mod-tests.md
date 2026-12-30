@@ -73,20 +73,20 @@ What is left can't be reproduced from the plugins as they are now:
 `verify --embedded` checks the scripts stored inside other records instead: terminal menu-item
 results (TERM), dialogue results (INFO), quest-stage results (QUST) and package results (PACK).
 Each has its own source text, bytecode and references, like a script record. 23 of the plugins
-have some: 17,900 of 17,956 identical (99.7%). On the Steam masters, FalloutNV.esm gives
-8,830 of 8,835.
+have some: 17,906 of 17,956 identical (99.7%). On the Steam masters, FalloutNV.esm gives
+8,832 of 8,835.
 
 | Mod (folder) | Plugin | Identical | Main reasons for the rest |
 |---|---|---|---|
 | Agua Fria | AguaFria.esm | 5 / 5 |  |
 | Better Brotherhood | Better Brotherhood.esm | 39 / 39 |  |
-| Better Character Creation | Better Character Creation.esm | 41 / 42 | `*` in arguments (1) |
+| Better Character Creation | Better Character Creation.esm | 42 / 42 |  |
 | Cheat Terminal | FalloutNVCheatTerminal.esp | 2741 / 2750 | unknown object (7); bytecode differs (2) |
 | Christine Follower | ChristineFollower.esp | 29 / 38 | unknown object (9) |
 | DYNAVISION 3 | DYNAVISION 3.esm | 6 / 6 |  |
 | Essential DLC Enhancements Merged | DLC Enhancements.esp | 9 / 9 |  |
 | Fixed ESMs | DeadMoney.esm | 935 / 945 | bytecode differs (8); unknown object (2) |
-| Fixed ESMs | FalloutNV.esm | 8830 / 8835 | unknown object (3); `*` in arguments (2) |
+| Fixed ESMs | FalloutNV.esm | 8832 / 8835 | unknown object (3) |
 | Fixed ESMs | GunRunnersArsenal.esm | 18 / 18 |  |
 | Fixed ESMs | HonestHearts.esm | 537 / 537 |  |
 | Fixed ESMs | LonesomeRoad.esm | 241 / 242 | bytecode differs (1) |
@@ -99,7 +99,7 @@ have some: 17,900 of 17,956 identical (99.7%). On the Steam masters, FalloutNV.e
 | The Mod Configuration Menu | The Mod Configuration Menu.esp | 5 / 5 |  |
 | Unofficial Patch NVSE Plus | Unofficial Patch NVSE Plus.esp | 1 / 1 |  |
 | Vanessa | VanessaFollowerNV.esm | 541 / 541 |  |
-| YUP - Base Game and All DLC | YUP - Base Game + All DLC.esm | 2828 / 2834 | expected a command (2); `*` in arguments (1); unknown object (1); bytecode differs (1) |
+| YUP - Base Game and All DLC | YUP - Base Game + All DLC.esm | 2831 / 2834 | unknown object (1); bytecode differs (1); header differs (1) |
 | YUPDate | YUPDate.esm | 107 / 107 |  |
 
 What is left is mostly stale, as with the script records:
@@ -116,8 +116,11 @@ What is left is mostly stale, as with the script records:
   Cheat Terminal's `player.additem 0100e5ee 1` was written when the plugin had one master, so
   01 was the plugin itself; it now has ten (the DLCs and pre-order packs), its bytecode was
   renumbered to 0A00E5EE, and its text still says 01.
-- **`*` in arguments, expected a command:** not looked into yet (`VCG01`'s quest-stage result
-  in FalloutNV.esm, and two YUP results).
+- **YUP's hand edits:** two dialogue results YUP changed outside the GECK. One gained
+  `RewardXP 45` and its bytecode, but its header still says the script is empty (header
+  differs). In Veronica's dismissal result, the reference-list entry for
+  `VeronicaHomeMarkerREF` (0x000E683A) was pointed at another reference (0x000E7376) without
+  changing the text (bytecode differs).
 
 ## Fixed while testing
 
@@ -169,6 +172,11 @@ What is left is mostly stale, as with the script records:
   digits, so a short number stays a number.
 - A placed reference for an actor-base parameter stands for its base object
   (`SetEssential CraigBooneREF 1` references Boone's NPC record, not the reference).
+- A `*` where an argument would start ends a command's arguments, and the rest of the line is
+  dropped (`ApplyImageSpaceModifier VCG01FadeInFromBlackISFX *` in VCG01's first stage,
+  `player.additem caps001 200 * VFreeformMcCarran.iMetalTotal`).
+- A quoted EditorID before a `.` is the form, like a quoted FormID (`"1EKeithREF".Disable` in
+  YUP).
 - A `.` with no reference before it (`.evp`, a line of its own in Vanessa's dialogue): the
   GECK writes the command alone.
 - FormIDs written in hex: bare with 6 to 8 digits (`... 0010AF14`), or quoted with any number

@@ -843,3 +843,15 @@ fn dot_with_no_reference_is_the_bare_command() {
     // `.evp` on a line of its own: no reference prefix
     assert_eq!(code(".TestPing"), code("TestPing"));
 }
+
+#[test]
+fn star_ends_a_commands_arguments() {
+    // the GECK stops at the `*` and drops the rest
+    assert_eq!(code("TestGive TestItem 3 * 4"), code("TestGive TestItem 3"));
+    assert_eq!(code("ShowMessage TestMsg *"), code("ShowMessage TestMsg"));
+}
+
+#[test]
+fn quoted_editor_id_before_a_dot_is_the_form() {
+    assert_eq!(code("\"TestItem\".TestPing"), code("TestItem.TestPing"));
+}

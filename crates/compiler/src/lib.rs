@@ -553,6 +553,11 @@ impl Compiler<'_> {
         for (i, tok) in t.iter().enumerate() {
             let Tok::Str(s) = tok else { continue };
             let before_dot = t.get(i + 1).is_some_and(|x| x.is_op("."));
+            // before a `.`, a quoted EditorID is the form too (`"1EKeithREF".Disable`)
+            if before_dot && !s.is_empty() && self.env.form(s).is_some() {
+                out.get_or_insert_with(|| t.to_vec())[i] = Tok::Ident(s.clone());
+                continue;
+            }
             // an operand follows an operator, `(`, `to` or the `if`; after a command or another
             // argument it is a string argument (`GetFormFromMod "x.esm" "11BBFE"`)
             let operand = vanilla_expr
@@ -1293,6 +1298,9 @@ fn split_args(t: &[Tok]) -> R<Vec<Vec<Tok>>> {
                 last.push(t[i + 1].clone());
                 i += 2;
             }
+            // a `*` where an argument would start ends the arguments, and the GECK drops the
+            // rest (`ApplyImageSpaceModifier SomeISFX *`, `AddItem Caps001 200 * Q.iCount`)
+            Tok::Op(o) if o == "*" => break,
             Tok::Op(o) => return Err(format!("unexpected {o} in arguments")),
             tok => {
                 args.push(vec![tok.clone()]);
