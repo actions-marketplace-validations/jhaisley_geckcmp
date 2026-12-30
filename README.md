@@ -40,6 +40,9 @@ geckcmp compile My.esp --dry-run        # report what would change, write nothin
 geckcmp compile My.esp --embedded       # also the scripts inside other records (terminal menu
                                         # items, dialogue and quest-stage results), from their text
 geckcmp verify FalloutNV.esm --embedded # check those embedded scripts against the GECK's
+geckcmp compile My.esp --scripts src/   # src/<Record>.<n>.gek: the source of that record's
+                                        # embedded script n (numbered as verify shows them,
+                                        # <Record> its EditorID, or its FormID in hex)
 geckcmp index FalloutNV.esm DeadMoney.esm ...   # small copies of masters for compiling elsewhere
 ```
 

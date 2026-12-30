@@ -2,6 +2,7 @@ use anyhow::Result;
 
 mod index;
 use clap::{Parser, Subcommand};
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 const DEFAULT_GAME: &str = r"C:\Program Files (x86)\Steam\steamapps\common\Fallout New Vegas";
@@ -33,6 +34,8 @@ enum Command {
         /// The plugin to compile into (rewritten in place unless --out is given).
         plugin: PathBuf,
         /// Folder of `<EditorID>.gek` sources; scripts without one compile from their stored text.
+        /// `<Record>.<n>.gek` is the source of the record's embedded script n (as `verify`
+        /// numbers them), where <Record> is its EditorID, or its FormID in hex when it has none.
         #[arg(long)]
         scripts: Option<PathBuf>,
         /// Folders to look for masters in (besides the plugin's own folder).
@@ -61,7 +64,8 @@ enum Command {
         #[arg(long, hide = true)]
         fresh: bool,
         /// Also compile the scripts embedded in other records (terminal menu-item results,
-        /// dialogue results...) from their stored text.
+        /// dialogue results...) from their stored text. Embedded scripts with a source file
+        /// in --scripts (`<Record>.<n>.gek`) compile from it either way.
         #[arg(long)]
         embedded: bool,
     },
@@ -404,6 +408,83 @@ fn sources(dir: &std::path::Path) -> Result<std::collections::HashMap<String, St
     Ok(map)
 }
 
+/// Embedded-script sources, by lowercase record name (EditorID, or FormID in hex) and script
+/// index: the `<Record>.<n>.gek` entries of `sources`, which are taken out of it.
+type EmbeddedSources = HashMap<String, HashMap<usize, String>>;
+
+fn take_embedded(sources: &mut HashMap<String, String>) -> EmbeddedSources {
+    let keys: Vec<String> = sources.keys().cloned().collect();
+    let mut out = EmbeddedSources::new();
+    for key in keys {
+        let Some((record, digits)) = key.rsplit_once('.') else {
+            continue;
+        };
+        if record.is_empty() || digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        let Ok(n) = digits.parse::<usize>() else {
+            continue;
+        };
+        // a result box holds just its lines; a file usually ends with a line break
+        let text = sources.remove(&key).unwrap();
+        let text = text.trim_end_matches(['\r', '\n']).to_string();
+        out.entry(record.to_string()).or_default().insert(n, text);
+    }
+    out
+}
+
+/// The record names an embedded source can use: its EditorID, and its FormID in hex.
+fn record_names(rec: &geckcmp_esp::Record) -> Result<Vec<String>> {
+    let mut names = vec![format!("{:08x}", rec.form_id)];
+    if let Some(e) = rec.editor_id()? {
+        names.insert(0, e.to_lowercase());
+    }
+    Ok(names)
+}
+
+/// Match every embedded source to a record of the plugin and one of its embedded scripts, or
+/// fail: a record can't be given new scripts, only new text for the ones it has.
+fn check_embedded(plugin: &geckcmp_esp::Plugin, files: &EmbeddedSources) -> Result<()> {
+    let mut found: HashMap<&str, usize> = HashMap::new();
+    let mut problems = Vec::new();
+    plugin.for_each_record(&mut |rec| {
+        if &rec.sig == b"SCPT" {
+            return;
+        }
+        let Ok(names) = record_names(rec) else { return };
+        let given: Vec<&String> = names.iter().filter(|n| files.contains_key(*n)).collect();
+        if given.len() > 1 {
+            problems.push(format!(
+                "{} and {} name the same record",
+                given[0], given[1]
+            ));
+        }
+        for name in given {
+            let count = rec
+                .subrecords()
+                .map(|s| geckcmp_compiler::embedded::blocks(&s).len())
+                .unwrap_or(0);
+            let (key, sources) = files.get_key_value(name.as_str()).unwrap();
+            found.insert(key, count);
+            for n in sources.keys().filter(|&&n| n >= count) {
+                problems.push(format!(
+                    "{key}.{n}.gek: the record has {count} embedded script(s), numbered from 0"
+                ));
+            }
+        }
+    });
+    for key in files.keys().filter(|k| !found.contains_key(k.as_str())) {
+        problems.push(format!(
+            "{key}.<n>.gek: no record of that EditorID or FormID in the plugin holds embedded scripts"
+        ));
+    }
+    if !problems.is_empty() {
+        problems.sort();
+        anyhow::bail!("embedded sources: {}", problems.join("; "));
+    }
+    Ok(())
+}
+
 /// Where a plugin's masters are found, and the extra files loaded alongside them.
 struct Files<'a> {
     data: &'a [PathBuf],
@@ -434,16 +515,18 @@ fn compile(
     } = mode;
     let Files { data, extra } = *files;
     let tables = load_tables(tables)?;
-    let sources = match scripts {
+    let mut sources = match scripts {
         Some(d) => sources(d)?,
         None => Default::default(),
     };
+    let embedded_files = take_embedded(&mut sources);
     let name = plugin
         .file_name()
         .unwrap_or_default()
         .to_string_lossy()
         .into_owned();
     let mut current = geckcmp_esp::Plugin::load(plugin)?;
+    check_embedded(&current, &embedded_files)?;
     let find = |m: &str| {
         data.iter()
             .map(|d| d.as_path())
@@ -480,9 +563,18 @@ fn compile(
         let mut errors = Vec::new();
         next.for_each_record_mut(&mut |rec| {
             if &rec.sig != b"SCPT" {
-                if embedded && rec.subrecords()?.iter().any(|s| &s.sig == b"SCTX") {
-                    let edid = rec.editor_id()?.unwrap_or_default();
-                    match compile_embedded_into(rec, &env, fresh && pass == 1) {
+                let names = record_names(rec)?;
+                let files = names
+                    .iter()
+                    .find_map(|n| embedded_files.get(n))
+                    .cloned()
+                    .unwrap_or_default();
+                let stored = embedded && rec.subrecords()?.iter().any(|s| &s.sig == b"SCTX");
+                if stored || !files.is_empty() {
+                    let edid = rec
+                        .editor_id()?
+                        .unwrap_or_else(|| format!("{:08X}", rec.form_id));
+                    match compile_embedded_into(rec, &env, fresh && pass == 1, &files, embedded) {
                         Ok(0) => {}
                         Ok(_) => {
                             changed += 1;
@@ -640,5 +732,92 @@ mod tests {
             }
         });
         assert!(compiled, "ReaderScript was not compiled");
+    }
+
+    /// `<Record>.<n>.gek` replaces embedded script n of that record, named by EditorID or by
+    /// FormID; a file for a record or script that doesn't exist stops the compile.
+    #[test]
+    fn embedded_sources_from_files() {
+        let here = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.github/action-test");
+        let mut plugin = Plugin::load(here.join("ActionTest.esp")).unwrap();
+        let mut script = None;
+        plugin.for_each_record(&mut |r| script = Some(r.clone()));
+        let script = script.unwrap();
+        // a terminal with two menu items, each with an (empty) embedded script
+        let mut term = script.clone();
+        term.sig = *b"TERM";
+        term.form_id = script.form_id + 1;
+        let schr = Subrecord::new(b"SCHR", vec![0; 20]);
+        term.set_subrecords(&[
+            Subrecord::new(b"EDID", zstr("TestTerminal")),
+            Subrecord::new(b"ITXT", zstr("one")),
+            schr.clone(),
+            Subrecord::new(b"ITXT", zstr("two")),
+            schr,
+        ])
+        .unwrap();
+        let term_id = term.form_id;
+        // a quest running ActionTestScript, whose variable the menu item sets
+        let mut quest = script.clone();
+        quest.sig = *b"QUST";
+        quest.form_id = script.form_id + 2;
+        quest
+            .set_subrecords(&[
+                Subrecord::new(b"EDID", zstr("ActionTestQuest")),
+                Subrecord::new(b"SCRI", script.form_id.to_le_bytes().to_vec()),
+            ])
+            .unwrap();
+        for (label, rec) in [(*b"QUST", quest), (*b"TERM", term)] {
+            plugin.groups.push(Item::Group(Group {
+                label,
+                group_type: 0,
+                tail: [0; 8],
+                items: vec![Item::Record(rec)],
+            }));
+        }
+
+        let dir = std::env::temp_dir().join(format!("geckcmp-embsrc-{}", std::process::id()));
+        let src = dir.join("src");
+        std::fs::create_dir_all(&src).unwrap();
+        plugin.save(dir.join("Test.esp")).unwrap();
+        std::fs::write(
+            src.join("TestTerminal.1.gek"),
+            "set ActionTestQuest.iCount to 3\r\n",
+        )
+        .unwrap();
+        let run = |out: &str| {
+            compile(
+                &dir.join("Test.esp"),
+                Some(&src),
+                &Files {
+                    data: &[],
+                    extra: &[],
+                },
+                Some(here.join("tables.json")),
+                Some(&dir.join(out)),
+                Mode::default(),
+            )
+        };
+        let first = run("Out.esp");
+        let out = Plugin::load(dir.join("Out.esp"));
+        // by FormID, for a script that isn't there
+        std::fs::remove_file(src.join("TestTerminal.1.gek")).unwrap();
+        std::fs::write(src.join(format!("{term_id:08X}.2.gek")), "x").unwrap();
+        let missing = run("Out2.esp");
+        std::fs::remove_dir_all(&dir).unwrap();
+        first.unwrap();
+        let mut texts = Vec::new();
+        out.unwrap().for_each_record(&mut |r| {
+            if &r.sig == b"TERM" {
+                for s in r.subrecords().unwrap() {
+                    if &s.sig == b"SCTX" {
+                        texts.push(String::from_utf8_lossy(&s.data).into_owned());
+                    }
+                }
+            }
+        });
+        assert_eq!(texts, vec!["set ActionTestQuest.iCount to 3"]);
+        let err = missing.unwrap_err().to_string();
+        assert!(err.contains("2 embedded script(s)"), "{err}");
     }
 }

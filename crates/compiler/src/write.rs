@@ -159,12 +159,16 @@ fn same_script(a: &[Subrecord], b: &[Subrecord]) -> bool {
     norm(a) == norm(b)
 }
 
-/// Compile every embedded script in `rec` (terminal menu items and the like) from its stored
-/// text. Returns how many were rewritten; the record is only touched when one was.
+/// Compile embedded scripts in `rec` (terminal menu items and the like). A script with source
+/// text in `files` (by its index among the record's scripts) compiles from it, and the text
+/// replaces the stored one; with `all`, the others compile from their stored text. Returns how
+/// many were rewritten; the record is only touched when one was.
 pub fn compile_embedded_into(
     rec: &mut Record,
     env: &dyn Env,
     fresh: bool,
+    files: &std::collections::HashMap<usize, String>,
+    all: bool,
 ) -> Result<usize, crate::Error> {
     let err = |m: String, n: usize| crate::Error {
         line: 0,
@@ -178,7 +182,8 @@ pub fn compile_embedded_into(
         new.extend_from_slice(&old[at..block.start]);
         at = block.end;
         let parts = &old[block.clone()];
-        let Some(source) = crate::embedded::source(parts) else {
+        let stored = all.then(|| crate::embedded::source(parts)).flatten();
+        let Some(source) = files.get(&n).cloned().or(stored) else {
             new.extend_from_slice(parts);
             continue;
         };
