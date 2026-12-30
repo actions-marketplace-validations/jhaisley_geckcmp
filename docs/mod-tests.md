@@ -62,9 +62,11 @@ What is left can't be reproduced from the plugins as they are now:
   has now (renamed or deleted since the script was compiled), or a typo (`VStripMark53'` in
   Goodies). The Fixed ESMs also drop a duplicate record the GECK had
   (`FadeToBlackAndBackQuickHalfsISFX` in HonestHearts.esm).
-- **unknown command, unknown name, `.` after let:** commands from xNVSE plugins that aren't in
-  the extracted tables (`ClearModNVSEVars`, ySI's `ySIGetTagTrait`). With the plugin installed,
-  `geckcmp extract --live` would add them.
+- **unknown command, unknown name, `.` after let:** stale too: commands their plugins have since
+  retired, so no current plugin registers them and the GECK would reject these scripts today.
+  JIP LN added `ClearModNVSEVars` in version 41.00 and later removed it (57.30 leaves its opcode,
+  0x275D, empty); JIP Companions Command and Control still calls it. `ySIGetTagTrait` came from
+  the standalone ySI plugin, which yUI replaced without it; Just Assorted Mods calls it.
 - **header differs:** YUP's NiptonSurvivorDeathScript02 header says its last variable is 6,
   but its highest variable is 8. The GECK never writes that; another tool saved the record.
 
