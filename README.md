@@ -11,7 +11,7 @@ xNVSE extensions (`let`, arrays, `while`/`foreach`/`ForEachAlt` loops, user-defi
 `call`). It writes the compiled script records straight into a plugin, so a build needs no GECK
 and no clicking.
 
-**Status:** the compiler reproduces the GECK byte for byte on 3,703 of the 3,710 scripts in `FalloutNV.esm` and the DLC masters (the 7 left are stale records whose bytecode no longer matches their source; see [docs/known-differences.md](docs/known-differences.md)) and on all 35 scripts of a real xNVSE mod that uses `let`, arrays, loops, user-defined functions and `call`. Across 35 mod plugins with scripts it matches 5,671 of 5,713 scripts; the rest are stale records, or call commands their plugins have since retired (see [docs/mod-tests.md](docs/mod-tests.md)). `geckcmp compile` writes compiled scripts straight into a plugin.
+**Status:** the compiler reproduces the GECK byte for byte on 3,703 of the 3,710 scripts in `FalloutNV.esm` and the DLC masters (the 7 left are stale records whose bytecode no longer matches their source; see [docs/known-differences.md](docs/known-differences.md)) and on all 41 scripts of a real xNVSE mod that uses `let`, arrays, loops, user-defined functions and `call`. Across 35 mod plugins with scripts it matches 5,677 of 5,719 scripts; the rest are stale records, or call commands their plugins have since retired (see [docs/mod-tests.md](docs/mod-tests.md)). `geckcmp compile` writes compiled scripts straight into a plugin.
 
 ## How it is checked
 
@@ -195,7 +195,7 @@ jobs:
     runs-on: [self-hosted, linux]
     steps:
       - uses: actions/checkout@v4
-      - uses: jhaisley/geckcmp@v0.2.1
+      - uses: jhaisley/geckcmp@v0.3.0
         with:
           plugin: MyMod.esp
           data: /srv/fnv/Data
@@ -205,7 +205,7 @@ jobs:
 Compile `.gek` sources into the plugin and keep the result:
 
 ```yaml
-      - uses: jhaisley/geckcmp@v0.2.1
+      - uses: jhaisley/geckcmp@v0.3.0
         with:
           command: compile
           plugin: build/MyMod.esp
@@ -229,12 +229,12 @@ Inputs:
 | `scripts` | | `compile`: a folder of `<EditorID>.gek` sources |
 | `args` | | more arguments, one per line (`--dry-run`, `--load`, `--no-packs`...) |
 | `fail-on-mismatch` | `true` | `verify`: fail unless every script matches. With `false`, scripts that differ don't fail the step, but a real error (a missing master, no scripts found) still does |
-| `version` | the release matching the action's own ref | which geckcmp release to use: a tag like `v0.2.1`, or `latest` |
+| `version` | the release matching the action's own ref | which geckcmp release to use: a tag like `v0.3.0`, or `latest` |
 
-Pin the action to a release tag (`jhaisley/geckcmp@v0.2.1`) and it runs that release's binary;
+Pin the action to a release tag (`jhaisley/geckcmp@v0.3.0`) and it runs that release's binary;
 at a branch or a commit SHA it falls back to the latest release (and says so in the log).
 The action checks the downloaded archive against the release's `SHA256SUMS` and fails if it
-doesn't match; releases before v0.2.2 have no `SHA256SUMS`, which only draws a warning.
+doesn't match; v0.2.1 and earlier have no `SHA256SUMS`, which only draws a warning.
 
 `verify` sets the outputs `matched` and `total` and writes its result to the job summary. The
 action needs PowerShell 7 (`pwsh`) on the runner; GitHub's hosted runners have it. It uses the

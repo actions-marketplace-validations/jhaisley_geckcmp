@@ -28,7 +28,7 @@ inputs:
     description: "verify only: fail the step unless every script matches"
     default: "true"
   version:
-    description: "geckcmp release to use: a tag like v0.2.1, or `latest`. Default: the release matching the ref you pinned the action at (`uses: jhaisley/geckcmp@v0.2.1` runs v0.2.1); if the action is used at a branch or a commit SHA, the latest release"
+    description: "geckcmp release to use: a tag like v0.3.0, or `latest`. Default: the release matching the ref you pinned the action at (`uses: jhaisley/geckcmp@v0.3.0` runs v0.3.0); if the action is used at a branch or a commit SHA, the latest release"
     default: ""
   token:
     description: Token for downloading the release
@@ -108,7 +108,7 @@ runs:
             if ($got -ne $want) { throw "checksum mismatch for $($archive.Name): expected $want, got $got" }
             "$($archive.Name): SHA-256 verified"
           } else {
-            "::warning::geckcmp $tag has no SHA256SUMS file (releases before v0.2.2 have none), so the download is not verified."
+            "::warning::geckcmp $tag has no SHA256SUMS file (v0.2.1 and earlier have none), so the download is not verified."
           }
           if ($archive.Name.EndsWith(".zip")) { Expand-Archive $archive.FullName $dir -Force } else { tar xzf $archive.FullName -C $dir; if ($LASTEXITCODE -ne 0) { throw "tar failed" } }
           New-Item -ItemType Directory -Force $bin | Out-Null
@@ -182,7 +182,7 @@ runs:
           "matched=$matched" | Out-File -Append -Encoding utf8 $env:GITHUB_OUTPUT
           "total=$total" | Out-File -Append -Encoding utf8 $env:GITHUB_OUTPUT
           "### geckcmp verify`n`n$last" | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
-          # releases before v0.2.2 exit 0 here, so check the counts too
+          # v0.2.1 and earlier exit 0 here, so check the counts too
           if ($total -eq 0) {
             "::error::geckcmp: no scripts found to verify"
             exit 4
