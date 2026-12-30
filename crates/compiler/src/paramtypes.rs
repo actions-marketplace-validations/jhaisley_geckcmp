@@ -113,6 +113,90 @@ pub fn accepts(type_id: u32) -> Option<(&'static str, Accepts)> {
     })
 }
 
+/// A readable name for a record type, `placed reference (REFR)`; the bare signature when the
+/// type isn't in the table.
+pub fn describe(sig: &[u8; 4]) -> String {
+    let s = String::from_utf8_lossy(sig);
+    let name = match sig {
+        b"REFR" => "placed reference",
+        b"ACHR" => "placed NPC",
+        b"ACRE" => "placed creature",
+        b"PMIS" | b"PGRE" | b"PBEA" | b"PFLA" | b"PCBE" | b"PARW" => "placed projectile",
+        b"ARMO" => "armor",
+        b"BOOK" => "book",
+        b"CLOT" => "clothing item",
+        b"INGR" => "ingredient",
+        b"LIGH" => "light",
+        b"MISC" => "miscellaneous item",
+        b"WEAP" => "weapon",
+        b"AMMO" => "ammo",
+        b"KEYM" => "key",
+        b"ALCH" => "aid item",
+        b"NOTE" => "note",
+        b"COBJ" => "constructible object",
+        b"LVLI" => "leveled item",
+        b"LVLN" => "leveled NPC list",
+        b"LVLC" => "leveled creature list",
+        b"IMOD" => "weapon mod",
+        b"CHIP" => "casino chip",
+        b"CCRD" => "caravan card",
+        b"CMNY" => "caravan money",
+        b"CDCK" => "caravan deck",
+        b"FLST" => "form list",
+        b"CELL" => "cell",
+        b"WRLD" => "worldspace",
+        b"QUST" => "quest",
+        b"DIAL" => "topic",
+        b"INFO" => "dialogue response",
+        b"GLOB" => "global variable",
+        b"SPEL" => "spell",
+        b"ENCH" => "enchantment",
+        b"SOUN" => "sound",
+        b"RACE" => "race",
+        b"CLAS" => "class",
+        b"FACT" => "faction",
+        b"FURN" => "furniture",
+        b"NPC_" => "NPC",
+        b"CREA" => "creature",
+        b"PACK" => "AI package",
+        b"MGEF" => "magic effect",
+        b"WTHR" => "weather",
+        b"PERK" => "perk",
+        b"MESG" => "message",
+        b"REPU" => "reputation",
+        b"CSNO" => "casino",
+        b"REGN" => "region",
+        b"STAT" => "static",
+        b"DOOR" => "door",
+        b"CONT" => "container",
+        b"ACTI" => "activator",
+        b"TERM" => "terminal",
+        b"SCPT" => "script",
+        _ => return s.into_owned(),
+    };
+    format!("{name} ({s})")
+}
+
+/// "a" or "an" for the text that follows. A name starting with a capital run (`NPC`, `AI`,
+/// `REFR`) is spelled out letter by letter, so it takes "an" when the first letter's name starts
+/// with a vowel sound.
+pub fn article(next: &str) -> &'static str {
+    let mut chars = next.chars();
+    let first = chars.next().unwrap_or('x');
+    let acronym =
+        first.is_ascii_uppercase() && chars.next().is_some_and(|c| c.is_ascii_uppercase());
+    let an = if acronym {
+        "AEFHILMNORSX".contains(first)
+    } else {
+        "aeiouAEIOU".contains(first)
+    };
+    if an {
+        "an"
+    } else {
+        "a"
+    }
+}
+
 impl Accepts {
     pub fn allows(&self, sig: &[u8; 4]) -> bool {
         match self {

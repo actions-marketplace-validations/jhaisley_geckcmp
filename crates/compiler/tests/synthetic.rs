@@ -1,6 +1,6 @@
 //! Synthetic tests: made-up commands, forms and opcodes, so nothing from the game is needed.
 
-use geckcmp_compiler::env::{Env, Form, FormKind};
+use geckcmp_compiler::env::{Env, Form, FormKind, FormOrigin};
 use geckcmp_compiler::{compile, Compiled, Prior, RefEntry, Var};
 use geckcmp_tables::{Command, Param, ParseKind};
 use std::collections::HashMap;
@@ -41,6 +41,7 @@ const OP_SET_ESSENTIAL: u16 = 0x1209;
 const OP_ADD_ITEM: u16 = 0x120A;
 const OP_ODD: u16 = 0x120B;
 const OP_PLUGIN_BASE: u16 = 0x120C;
+const OP_EXPR_BASE: u16 = 0x120D;
 // xNVSE opcodes, as in its command table
 const OP_WHILE: u16 = 0x153B;
 const OP_LOOP: u16 = 0x153C;
@@ -122,6 +123,13 @@ impl Mock {
                 OP_PLUGIN_BASE,
                 vec![param(0x19)],
                 ParseKind::Nvse,
+            ),
+            // the same parameter, parsed by xNVSE's expression parser: only "is a form"
+            command(
+                "TestExprBase",
+                OP_EXPR_BASE,
+                vec![param(0x19)],
+                ParseKind::Expression,
             ),
             // an actor base (type 0x19) and an integer, like SetEssential
             command(
@@ -305,6 +313,13 @@ impl Env for Mock {
             T_ACTOR => b"ACHR",
             T_MISC_REF => b"REFR",
             _ => return None,
+        })
+    }
+
+    fn form_origin(&self, form_id: u32) -> Option<FormOrigin> {
+        (form_id == T_MISC_REF).then(|| FormOrigin {
+            file: "Some.esm".into(),
+            editor_id: Some("SomeRef".into()),
         })
     }
 
@@ -939,19 +954,24 @@ end
 fn form_of_the_wrong_type_is_refused() {
     assert_eq!(
         compile_error("TestSetEssential TestMisc 1"),
-        "TestMisc is a MISC, not valid for parameter 1 (Actor Base) of TestSetEssential"
+        "wrong object type: TestMisc is a miscellaneous item (MISC), not valid for parameter 1 (Actor Base) of TestSetEssential"
     );
     // a placed reference stands for its base, which is checked
     assert_eq!(
         compile_error("TestSetEssential TestMiscRef 1"),
-        "TestMiscRef's base is a MISC, not valid for parameter 1 (Actor Base) of TestSetEssential"
+        "wrong object type: TestMiscRef's base is a miscellaneous item (MISC), not valid for parameter 1 (Actor Base) of TestSetEssential"
     );
     assert_eq!(
         compile_error("TestAddItem TestNpc 1"),
-        "TestNpc is a NPC_, not valid for parameter 1 (ObjectID) of TestAddItem"
+        "wrong object type: TestNpc is an NPC (NPC_), not valid for parameter 1 (ObjectID) of TestAddItem"
     );
     // a FormID in hex is checked like the EditorID
-    assert!(compile_error("TestSetEssential 01000810 1").contains("is a MISC"));
+    assert!(compile_error("TestSetEssential 01000810 1").contains("is a miscellaneous item (MISC)"));
+    // a hex FormID names what it resolved to and the file that holds it
+    assert_eq!(
+        compile_error("TestAddItem 01000813 1"),
+        "wrong object type: 01000813 is a placed reference (REFR) SomeRef from Some.esm, not valid for parameter 1 (ObjectID) of TestAddItem"
+    );
 }
 
 #[test]
@@ -979,10 +999,16 @@ TestSetEssential r 1",
 }
 
 #[test]
-fn unknown_parameter_types_and_xnvse_parsing_accept_any_form() {
+fn unknown_parameter_types_and_expression_parsing_accept_any_form() {
     code("TestOdd TestMisc");
     code("TestOdd TestActor");
-    code("TestPluginBase TestMisc");
+    // xNVSE's expression parser checks only that it is a form
+    code("TestExprBase TestMisc");
+    // its default parser (an nvse command) is the GECK's, which checks the type
+    assert!(compile_error("TestPluginBase TestMisc").starts_with("wrong object type:"));
+    code("TestPluginBase TestNpc");
+    // an inline expression is not checked
+    code("TestPluginBase (TestMisc)");
     // a form with no known record type passes too
     code("TestSetEssential TestItem 1");
 }

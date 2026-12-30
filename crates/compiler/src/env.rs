@@ -39,8 +39,19 @@ pub trait Env {
     fn form_sig(&self, _form_id: u32) -> Option<[u8; 4]> {
         None
     }
+    /// Where a form comes from and what it is called, for error messages. None when unknown.
+    fn form_origin(&self, _form_id: u32) -> Option<FormOrigin> {
+        None
+    }
     /// Index of a named value (actor value, animation group...) for a parameter type.
     fn enum_value(&self, type_id: u32, name: &str) -> Option<u16>;
+}
+
+/// The file holding a form's winning record and its EditorID, if it has one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FormOrigin {
+    pub file: String,
+    pub editor_id: Option<String>,
 }
 
 /// An Env that picks the command a record was compiled with when xNVSE has since replaced it:
@@ -90,6 +101,9 @@ impl Env for Versioned<'_> {
     }
     fn form_sig(&self, form_id: u32) -> Option<[u8; 4]> {
         self.inner.form_sig(form_id)
+    }
+    fn form_origin(&self, form_id: u32) -> Option<FormOrigin> {
+        self.inner.form_origin(form_id)
     }
     fn enum_value(&self, type_id: u32, name: &str) -> Option<u16> {
         self.inner.enum_value(type_id, name)
@@ -286,6 +300,14 @@ impl Env for Project<'_> {
             return Some(*b"ACHR");
         }
         Some(self.load_order.record(form_id)?.sig)
+    }
+
+    fn form_origin(&self, form_id: u32) -> Option<FormOrigin> {
+        let (file, rec) = self.load_order.record_in(form_id)?;
+        Some(FormOrigin {
+            file: self.load_order.files[file].0.clone(),
+            editor_id: rec.editor_id().ok().flatten(),
+        })
     }
 
     fn enum_value(&self, type_id: u32, name: &str) -> Option<u16> {

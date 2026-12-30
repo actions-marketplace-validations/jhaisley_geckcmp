@@ -911,13 +911,15 @@ impl Compiler<'_> {
         let mut p = Vec::new();
         push_u16(&mut p, len16(args.len())?);
         for (i, (arg, param)) in args.iter().zip(&cmd.params).enumerate() {
-            // the GECK's own parser checks a form against the parameter type; xNVSE's
-            // expression parser (plugin commands) checks only that it is a form
-            let slot = (cmd.parse == ParseKind::Vanilla).then_some(ArgSlot {
-                cmd: &cmd.name,
-                index: i + 1,
-                label: &param.label,
-            });
+            // the GECK's own parser checks a form against the parameter type, and so does
+            // xNVSE's default parser (Cmd_Default_Parse hands the line to it); xNVSE's
+            // expression parser checks only that it is a form
+            let slot =
+                matches!(cmd.parse, ParseKind::Vanilla | ParseKind::Nvse).then_some(ArgSlot {
+                    cmd: &cmd.name,
+                    index: i + 1,
+                    label: &param.label,
+                });
             p.extend(self.argument(param.type_id, arg, slot)?);
         }
         Ok(p)
@@ -1117,10 +1119,24 @@ impl Compiler<'_> {
         if rule.allows(&sig) {
             return Ok(());
         }
+        // a FormID in hex says little: name the record and the file that holds it
+        let hex = !text.is_empty()
+            && text.bytes().all(|b| b.is_ascii_hexdigit())
+            && self.env.form(text).is_none();
+        let origin = hex.then(|| self.env.form_origin(id)).flatten();
+        let kind = paramtypes::describe(&sig);
+        let article = paramtypes::article(&kind);
+        let detail = match origin {
+            Some(o) => match o.editor_id {
+                Some(e) => format!(" {e} from {}", o.file),
+                None => format!(" from {}", o.file),
+            },
+            None => String::new(),
+        };
         let what = if id == given {
-            format!("{text} is a {}", String::from_utf8_lossy(&sig))
+            format!("{text} is {article} {kind}{detail}")
         } else {
-            format!("{text}'s base is a {}", String::from_utf8_lossy(&sig))
+            format!("{text}'s base is {article} {kind}{detail}")
         };
         let label = if slot.label.trim().is_empty() {
             type_name
@@ -1128,7 +1144,7 @@ impl Compiler<'_> {
             slot.label.trim()
         };
         Err(format!(
-            "{what}, not valid for parameter {} ({label}) of {}",
+            "wrong object type: {what}, not valid for parameter {} ({label}) of {}",
             slot.index, slot.cmd
         ))
     }

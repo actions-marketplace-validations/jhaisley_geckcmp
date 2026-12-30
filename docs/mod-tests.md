@@ -81,7 +81,7 @@ have some: 17,906 of 17,956 identical (99.7%). On the Steam masters, FalloutNV.e
 | Agua Fria | AguaFria.esm | 5 / 5 |  |
 | Better Brotherhood | Better Brotherhood.esm | 39 / 39 |  |
 | Better Character Creation | Better Character Creation.esm | 42 / 42 |  |
-| Cheat Terminal | FalloutNVCheatTerminal.esp | 2741 / 2750 | unknown object (7); bytecode differs (2) |
+| Cheat Terminal | FalloutNVCheatTerminal.esp | 2741 / 2750 | unknown object (7); wrong object type (2) |
 | Christine Follower | ChristineFollower.esp | 29 / 38 | unknown object (9) |
 | DYNAVISION 3 | DYNAVISION 3.esm | 6 / 6 |  |
 | Essential DLC Enhancements Merged | DLC Enhancements.esp | 9 / 9 |  |
@@ -112,10 +112,12 @@ What is left is mostly stale, as with the script records:
   `NVDLC01DeanPlayerChairRef` are gone too.
 - **bytecode differs:** the variable a result reads has changed since. Dead Money's
   `NVDLC01RadioDeanQuest.iAct1b` and the others are floats now, shorts when the dialogue was
-  compiled; Goodies' terminals read quest variables at indices the quest no longer uses. The
-  Cheat Terminal's `player.additem 0100e5ee 1` was written when the plugin had one master, so
-  01 was the plugin itself; it now has ten (the DLCs and pre-order packs), its bytecode was
-  renumbered to 0A00E5EE, and its text still says 01.
+  compiled; Goodies' terminals read quest variables at indices the quest no longer uses.
+- **wrong object type:** the Cheat Terminal's `player.additem 0100e5ee 1` and `0101029f` (in
+  aaSpecialItems) were written when the plugin had one master, so 01 was the plugin itself.
+  It now has ten (the DLCs and pre-order packs), the bytecode was renumbered to 0A00E5EE, and
+  the text still says 01, which is now Dead Money's: a placed reference (REFR) and a placed
+  creature (ACRE), neither of which AddItem takes. geckcmp refuses them, as the GECK would.
 - **YUP's hand edits:** two dialogue results YUP changed outside the GECK. One gained
   `RewardXP 45` and its bytecode, but its header still says the script is empty (header
   differs). In Veronica's dismissal result, the reference-list entry for
