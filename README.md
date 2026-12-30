@@ -69,6 +69,12 @@ or the EditorID belongs to a record that is not a script, compile stops with an 
 the script in the plugin first, as the GECK or xEdit would. Files named like `Name.0.gek` are
 sources for embedded scripts, not script records.
 
+Source that the GECK would refuse (a Begin block with no `End`, a command outside any block, a
+missing required argument, a command called on a quest...) is an error. What the GECK accepts
+but is almost certainly a mistake (an operand with no operator before it, a `*` that ends a
+command's arguments...) compiles as the GECK compiles it, with a `warning:` line for each.
+See [docs/known-differences.md](docs/known-differences.md#checks-for-new-scripts).
+
 ## Compiling without the game
 
 A runner doesn't need the full masters. `geckcmp index` writes a copy of each master, under the

@@ -39,6 +39,10 @@ pub trait Env {
     fn form_sig(&self, _form_id: u32) -> Option<[u8; 4]> {
         None
     }
+    /// The record header flags of a form's winning record. None when unknown.
+    fn form_flags(&self, _form_id: u32) -> Option<u32> {
+        None
+    }
     /// Where a form comes from and what it is called, for error messages. None when unknown.
     fn form_origin(&self, _form_id: u32) -> Option<FormOrigin> {
         None
@@ -105,10 +109,16 @@ impl Env for Versioned<'_> {
     fn form_origin(&self, form_id: u32) -> Option<FormOrigin> {
         self.inner.form_origin(form_id)
     }
+    fn form_flags(&self, form_id: u32) -> Option<u32> {
+        self.inner.form_flags(form_id)
+    }
     fn enum_value(&self, type_id: u32, name: &str) -> Option<u16> {
         self.inner.enum_value(type_id, name)
     }
 }
+
+/// A placed reference's record flag: persistent (the game keeps it loaded).
+pub const FLAG_PERSISTENT: u32 = 0x400;
 
 /// The player reference: hardcoded in the game, not a record in any master.
 pub const PLAYER_REF: u32 = 0x14;
@@ -302,6 +312,10 @@ impl Env for Project<'_> {
             return Some(*b"ACHR");
         }
         Some(self.load_order.record(form_id)?.sig)
+    }
+
+    fn form_flags(&self, form_id: u32) -> Option<u32> {
+        Some(self.load_order.record(form_id)?.flags)
     }
 
     fn form_origin(&self, form_id: u32) -> Option<FormOrigin> {

@@ -57,3 +57,48 @@ argument separator, and duplicated `player`/`PlayerREF` references (see below).
 - SLSD holds only two real fields, the variable index (bytes 0..4) and the type flag (byte 16).
   The GECK fills the rest with uninitialized memory (a heap pointer at 4..8, string fragments at
   17..24); geckcmp writes zeros there and compares only the real fields.
+
+## Checks for new scripts
+
+geckcmp refuses what the GECK refuses, so a new script doesn't compile into broken bytecode.
+Each check was run against every GECK-compiled script in the masters and a large mod list
+(`geckcmp verify`), and relaxed wherever a shipped script showed the GECK accepts more.
+
+- A script record starts with `scn`/`scriptname`, has only one, and keeps every command inside
+  a Begin block (declarations may stand outside one). Result scripts (dialogue, quest stage,
+  terminal menu item) have neither.
+- A Begin block is closed by `End` before the next starts (no nesting), and by the end of the
+  script. An `if` is closed by `endif` before its block's `End`, and before the `loop` of a
+  `while`/`foreach` it is inside; a `while`/`foreach` is closed by `loop`.
+- A command or Begin block gets an argument for each required parameter. They are counted, not
+  matched by position: a format string's optional variables come before `sv_Count`'s required
+  string variable.
+- A command can't be called on a quest or on a number variable, and a number variable can't
+  stand for an object argument.
+- A placed reference named by its EditorID in a script record is persistent.
+- An axis parameter is `X`, `Y` or `Z`; ShowMessage's display time is an integer; a number
+  parameter takes a number, a variable or a global, not another kind of form.
+- `let` (and `x = ...`) assigns to a variable, a global, `Quest.var`/`ref.var` or an array
+  element; `let x == 5` is refused.
+- A string is closed by its quote on the same line; a quoted `"("` is text, not a parenthesis.
+- A variable can't be declared again with another type (a lambda's own declaration can).
+- Expressions nest at most 256 levels deep.
+
+What the GECK accepts, and shipped scripts use, still compiles: a stray `endif` or `else`, an
+`else` or `elseif` after an `else` (VCassTimerRegionBarkScript, Lucky38MrHouseTerminalCodeSCRIPT),
+an argument to a Begin block that takes none (`BEGIN ScriptEffectStart EnchARCHIMEDESEffect`), a
+command called on a base object (`Lucky38Faction.GetFactionRelation Player`), and a
+non-persistent reference in a result script or written as a quoted FormID
+(`"171B39".AddItemAlt`).
+
+Some of it is almost certainly a mistake in new source, though. Compiling from a `.gek` file,
+`geckcmp compile` prints a warning for each (`warning: <EditorID>: line N: ...`) and compiles
+it as the GECK does:
+
+- a `*` where an argument would start, which ends the arguments;
+- an operand right after another with no operator between (`set x to x 2`);
+- a comma ending an arrow function's body or a parenthesized call's arguments, which drops the
+  rest up to the `)`;
+- `.Cmd` with no reference before the `.`;
+- a short hex name read as a FormID (`AddItem f 1` is Caps001, `MoveTo 14` the player);
+- arguments to a Begin block that takes none.

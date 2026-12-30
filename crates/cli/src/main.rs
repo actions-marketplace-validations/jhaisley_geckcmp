@@ -673,6 +673,8 @@ fn compile(
         }
     }
     let mut rewritten = std::collections::BTreeSet::new();
+    // warnings for scripts compiled from source files, shown once (each pass repeats them)
+    let mut warnings = std::collections::BTreeSet::new();
     // a script can read another script's variables, so compile until nothing changes. A script
     // that reads variables of a script not compiled yet fails in an early pass and succeeds in a
     // later one, so errors stop the build only once a pass makes no progress.
@@ -704,10 +706,14 @@ fn compile(
                         .editor_id()?
                         .unwrap_or_else(|| format!("{:08X}", rec.form_id));
                     match compile_embedded_into(rec, &env, fresh && pass == 1, &files, embedded) {
-                        Ok(0) => {}
-                        Ok(_) => {
-                            changed += 1;
-                            rewritten.insert(edid);
+                        Ok((n, w)) => {
+                            for (line, m) in w {
+                                warnings.insert(format!("{edid}: line {line}: {m}"));
+                            }
+                            if n > 0 {
+                                changed += 1;
+                                rewritten.insert(edid);
+                            }
                         }
                         Err(e) => errors.push(format!("{edid}: {e}")),
                     }
@@ -715,7 +721,8 @@ fn compile(
                 return Ok(());
             }
             let edid = rec.editor_id()?.unwrap_or_default();
-            let source = match sources.get(&edid.to_lowercase()) {
+            let from_file = sources.get(&edid.to_lowercase());
+            let source = match from_file {
                 Some(s) => s.clone(),
                 None => match rec.subrecords()?.into_iter().find(|s| &s.sig == b"SCTX") {
                     Some(s) => s.data.iter().map(|&b| b as char).collect(),
@@ -723,16 +730,26 @@ fn compile(
                 },
             };
             match compile_into(rec, source.trim_end_matches('\0'), &env, fresh && pass == 1) {
-                Ok(Change::Rewritten) => {
-                    changed += 1;
-                    rewritten.insert(edid);
+                Ok((change, w)) => {
+                    // stored text compiled as the GECK compiled it; only new source warns
+                    if from_file.is_some() {
+                        for (line, m) in w {
+                            warnings.insert(format!("{edid}: line {line}: {m}"));
+                        }
+                    }
+                    if let Change::Rewritten = change {
+                        changed += 1;
+                        rewritten.insert(edid);
+                    }
                 }
-                Ok(Change::Unchanged) => {}
                 Err(e) => errors.push(format!("{edid}: {e}")),
             }
             Ok(())
         })?;
         if !errors.is_empty() && (changed == 0 || pass >= 20) {
+            for w in &warnings {
+                eprintln!("warning: {w}");
+            }
             for e in &errors {
                 eprintln!("error: {e}");
             }
@@ -757,6 +774,9 @@ fn compile(
         if pass >= 20 {
             break;
         }
+    }
+    for w in &warnings {
+        eprintln!("warning: {w}");
     }
     println!(
         "{} script(s) compiled into {name}: {}",

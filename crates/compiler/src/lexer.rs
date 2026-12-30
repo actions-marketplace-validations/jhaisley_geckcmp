@@ -65,6 +65,9 @@ pub fn tokenize(line: &str) -> Result<Vec<Tok>, String> {
             while j < chars.len() && chars[j] != '"' {
                 j += 1;
             }
+            if j == chars.len() {
+                return Err("Syntax Error. Mismatched quotes.".into());
+            }
             toks.push(Tok::Str(chars[start..j].iter().collect()));
             i = (j + 1).min(chars.len());
             continue;
