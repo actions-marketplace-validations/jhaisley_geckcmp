@@ -135,8 +135,10 @@ impl Compiler<'_> {
     }
 
     /// A `let` assigns: its expression is `target := value` (or a compound assignment), and the
-    /// target is a variable, a global, a `Quest.var` / `ref.var`, or an array element.
-    fn check_let_target(&self, t: &[Tok]) -> R<()> {
+    /// target is a variable, a global, a `Quest.var` / `ref.var`, or an array element. xNVSE has
+    /// refused a `let` with no assignment since some version; one an older version compiled
+    /// (`let ref.PlaceAtMe Thing 1`) is recompiled with a warning when the record has bytecode.
+    fn check_let_target(&mut self, t: &[Tok]) -> R<()> {
         let mut depth = 0i32;
         let at = t.iter().position(|tok| {
             let Tok::Op(o) = tok else { return false };
@@ -148,7 +150,11 @@ impl Compiler<'_> {
             depth == 0 && matches!(o.as_str(), ":=" | "=" | "+=" | "-=" | "*=" | "/=" | "^=")
         });
         let Some(at) = at else {
-            return Err("let needs an assignment (`:=`)".into());
+            if self.prior.code.is_empty() {
+                return Err("let needs an assignment (`:=`)".into());
+            }
+            self.warn("let with no assignment: the expression is evaluated and discarded".into());
+            return Ok(());
         };
         let target = &t[..at];
         let name_ok = |n: &str| {
@@ -306,6 +312,7 @@ impl Compiler<'_> {
         let ifs = std::mem::take(&mut self.ifs);
         let loops = std::mem::take(&mut self.loops);
         self.lambda_depth += 1;
+        let in_nvse = std::mem::replace(&mut self.in_nvse, false);
         let scoped = self.scoped.len();
         let built = (|| -> R<()> {
             self.emit(0x1D, &[])?;
@@ -316,6 +323,7 @@ impl Compiler<'_> {
             self.statement(&[Tok::Ident("End".into())])
         })();
         self.lambda_depth -= 1;
+        self.in_nvse = in_nvse;
         self.scoped.truncate(scoped);
         let inner = std::mem::replace(&mut self.out.code, code);
         self.stmts = stmts;
@@ -403,7 +411,10 @@ impl Compiler<'_> {
 
     /// Precedence climbing over xNVSE operators; output is postfix.
     pub(crate) fn nv_expr(&mut self, t: &[Tok], pos: &mut usize, min: u8) -> R<Vec<u8>> {
-        self.nest(|c| c.nv_expr_at(t, pos, min))
+        let was = std::mem::replace(&mut self.in_nvse, true);
+        let r = self.nest(|c| c.nv_expr_at(t, pos, min));
+        self.in_nvse = was;
+        r
     }
 
     fn nv_unary(&mut self, t: &[Tok], pos: &mut usize) -> R<Vec<u8>> {

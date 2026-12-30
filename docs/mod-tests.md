@@ -135,6 +135,7 @@ and tables extracted with xNVSE 6.4.9, JIP LN 57.30, JohnnyGuitar 5.28, ShowOff 
 | Mod | Plugin | Identical | Main reasons for the rest |
 |---|---|---|---|
 | [Mojave Arsenal](https://www.nexusmods.com/newvegas/mods/62941) 3.3.3 | Mojave Arsenal.esp | 20 / 20 |  |
+| [The Frontier](https://www.nexusmods.com/newvegas/mods/68009) 0.7 | The Frontier.esm | 2744 / 2761 standalone, 10181 / 10195 embedded | records not recompiled after their source or the forms they name changed, scripts the GECK refused (no bytecode), one command from The Frontier's own xNVSE plugin |
 
 Mojave Arsenal has no embedded scripts. Its scripts were compiled with different xNVSE versions:
 MoArsenalQuestSCRIPT calls xNVSE's own `ar_Cat` (0x167E, added in 6.4.6), and
@@ -142,6 +143,25 @@ MoArsenalFnLootAddxNVSEOptimised, compiled earlier, calls JIP LN's (0x22C0), whi
 renamed `JIP_ar_Cat`. With tables from xNVSE 6.4.5 it was 19 / 20. Testing it found two geckcmp
 bugs, now fixed (see "Fixed while testing": array parameters in a `Begin Function` header, and
 commands xNVSE renamed for JIP).
+
+The Frontier is the largest: one master with 2,761 script records and 10,195 embedded scripts.
+It started at 2719 / 2761 and 10179 / 10195. The fixes it led to are all GECK leniencies that its
+scripts rely on (see "Fixed while testing"). Of the 17 standalone scripts left:
+
+- 8 name a form the plugin no longer has, or a reference that is no longer persistent: their
+  source was edited after the last compile.
+- 4 have a record that doesn't match its own source: two with a variable removed (the header
+  lists one fewer), `fSin x 1` compiled when JIP's `fSin` took a second argument, and
+  `Begin OnActivate (Player)`, compiled with no argument.
+- 1 has no bytecode at all (TFunrestraintriggerscript).
+- 2 call `TFEnclaveCosmicJetpackQuest`, which isn't in the plugin, and 1 calls
+  `GetIsFrontierSteamVersion`, from The Frontier's own plugin DLL, which isn't in the tables.
+- 1 is `SetRefName &PCName;'s Items`, which the GECK compiled with no argument. One example
+  isn't enough to say what its parser does with `&`.
+
+The 14 embedded scripts left are the same kinds: names of forms that are gone, and result scripts
+the GECK refused to compile (`TFLegionQuest5.SetObjectiveCompleted`, a function called on a
+quest), stored with no bytecode.
 
 Not testable this way: [Auto-Pickup](https://www.nexusmods.com/newvegas/mods/85813) is a JIP LN
 script-runner text file (`nvse/plugins/scripts/ln_*.txt`) that JIP compiles when the game
@@ -197,7 +217,25 @@ source but not yet against GECK bytecode. A synthetic script using eight of them
   That includes an array parameter, which some versions list too (Mojave Arsenal's
   MoArsenalEvPWBLootEdit); geckcmp used to drop it.
 - `%q` in xNVSE format strings becomes a quote, as `%r` becomes a newline.
-- When two plugins register a command of the same name (`SetLinkedRef`), the later one wins.
+- When two plugins register a command of the same name (`SetLinkedRef`), the later one wins,
+  unless a record's bytecode has the earlier one's opcode and not the later's (The Frontier's
+  TFFlyVertibirdQuestScript).
+- GECK leniencies The Frontier's scripts rely on, each compiled as the GECK does with a warning:
+  - `if a == 1 && && b == 1` (15 scripts): the GECK converts an expression to postfix with an
+    operator stack and never checks for operands, so the extra `&&` is written where the stack
+    puts it.
+  - `if a == 1, b == 1`: the comma stays in the number's token (` 1,`).
+  - `--60` is written `~ 60 ~`, the first minus popped by the second.
+  - `GetAngle zang` is `GetAngle Z`: an axis is read from its first letter.
+  - `Begin OnTriggerEnter RefA RefB`: arguments past a vanilla command's last parameter are
+    ignored.
+  - `let ref.PlaceAtMe Thing 1`, with no assignment: older xNVSE compiled the bare
+    expression. xNVSE 6.4.9 refuses it, so geckcmp accepts it only in a record that already has
+    bytecode.
+- A form held twice in the reference list is chosen separately in xNVSE expressions and in
+  vanilla code: xNVSE's parser adds references under labels of its own (TFLetterThing uses the
+  player's first entry in `Begin OnTriggerEnter player` and its second in
+  `let s := player.GetName`).
 - More argument forms inside expressions: a quest variable (`IsKeyPressed EMLean.iLeanLeftKey`),
   a negative number after a comma (`GetFirstRef 43, -1`), a parenthesized expression for any
   command, a comma after the command (`ListGetNthForm, List, iPos`), and an assignment as

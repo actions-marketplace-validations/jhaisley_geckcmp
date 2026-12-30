@@ -20,6 +20,11 @@ pub struct Form {
 
 pub trait Env {
     fn command(&self, name: &str) -> Option<&Command>;
+    /// Earlier commands of the same name that `command`'s replaced (two plugins, or two
+    /// versions, registering one name).
+    fn shadowed(&self, _name: &str) -> Vec<&Command> {
+        Vec::new()
+    }
     fn block(&self, name: &str) -> Option<&Command>;
     fn form(&self, editor_id: &str) -> Option<Form>;
     /// Every form with this EditorID, when several files define one (the last is `form`'s).
@@ -61,7 +66,8 @@ pub struct FormOrigin {
 /// An Env that picks the command a record was compiled with when xNVSE has since replaced it:
 /// the old one stays as `Name_OLD` (CallAfterSeconds was 0x1622, now 0x1641), or, for a JIP LN
 /// command xNVSE took the name of, as `JIP_Name` (xNVSE 6.4.6 added `ar_Cat` at 0x167E and
-/// renamed JIP's at 0x22C0). A record whose bytecode has the old opcode but not the new one was
+/// renamed JIP's at 0x22C0), or as an earlier command of the same name (SetLinkedReference is
+/// at 0x2281 and 0x2634). A record whose bytecode has the old opcode but not the new one was
 /// compiled with the old.
 pub struct Versioned<'a> {
     inner: &'a dyn Env,
@@ -88,8 +94,12 @@ impl Env for Versioned<'_> {
         [format!("{name}_OLD"), format!("JIP_{name}")]
             .iter()
             .filter_map(|n| self.inner.command(n))
+            .chain(self.inner.shadowed(name))
             .find(|old| old.opcode != cmd.opcode && self.uses(old))
             .or(Some(cmd))
+    }
+    fn shadowed(&self, name: &str) -> Vec<&Command> {
+        self.inner.shadowed(name)
     }
     fn block(&self, name: &str) -> Option<&Command> {
         self.inner.block(name)
@@ -132,19 +142,29 @@ pub const PLAYER_REF: u32 = 0x14;
 pub struct Project<'a> {
     pub load_order: &'a LoadOrder,
     commands: HashMap<String, Command>,
+    shadowed: HashMap<String, Vec<Command>>,
     blocks: HashMap<String, Command>,
     enums: HashMap<u32, HashMap<String, u16>>,
 }
 
 impl<'a> Project<'a> {
     pub fn new(tables: &Tables, load_order: &'a LoadOrder) -> Self {
-        let mut commands = HashMap::new();
+        let mut commands: HashMap<String, Command> = HashMap::new();
+        let mut shadowed: HashMap<String, Vec<Command>> = HashMap::new();
         for c in tables.script.iter().filter(|c| !c.name.is_empty()) {
             // a later command of the same name replaces an earlier one (two plugins both
-            // register SetLinkedRef; scripts compiled with both use the later)
-            commands.insert(c.name.to_lowercase(), c.clone());
-            if !c.short_name.is_empty() {
-                commands.insert(c.short_name.to_lowercase(), c.clone());
+            // register SetLinkedRef; scripts compiled with both use the later), and the
+            // earlier is kept for records compiled with it
+            for key in [&c.name, &c.short_name]
+                .into_iter()
+                .filter(|k| !k.is_empty())
+            {
+                let key = key.to_lowercase();
+                if let Some(old) = commands.insert(key.clone(), c.clone()) {
+                    if old.opcode != c.opcode {
+                        shadowed.entry(key).or_default().push(old);
+                    }
+                }
             }
         }
         let mut blocks = HashMap::new();
@@ -174,6 +194,7 @@ impl<'a> Project<'a> {
         Self {
             load_order,
             commands,
+            shadowed,
             blocks,
             enums,
         }
@@ -243,6 +264,13 @@ pub fn subrecord_vars(subs: &[geckcmp_esp::Subrecord]) -> Vec<Var> {
 impl Env for Project<'_> {
     fn command(&self, name: &str) -> Option<&Command> {
         self.commands.get(&name.to_lowercase())
+    }
+
+    fn shadowed(&self, name: &str) -> Vec<&Command> {
+        self.shadowed
+            .get(&name.to_lowercase())
+            .map(|v| v.iter().collect())
+            .unwrap_or_default()
     }
 
     fn block(&self, name: &str) -> Option<&Command> {

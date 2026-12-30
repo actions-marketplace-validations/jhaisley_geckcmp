@@ -76,10 +76,12 @@ Each check was run against every GECK-compiled script in the masters and a large
 - A command can't be called on a quest or on a number variable, and a number variable can't
   stand for an object argument.
 - A placed reference named by its EditorID in a script record is persistent.
-- An axis parameter is `X`, `Y` or `Z`; ShowMessage's display time is an integer; a number
+- An axis parameter starts with `X`, `Y` or `Z` (the GECK reads only the first letter, so
+  `zang` is Z); ShowMessage's display time is an integer; a number
   parameter takes a number, a variable or a global, not another kind of form.
 - `let` (and `x = ...`) assigns to a variable, a global, `Quest.var`/`ref.var` or an array
-  element; `let x == 5` is refused.
+  element; `let x == 5` is refused, as xNVSE 6.4.9 refuses it. A record an older xNVSE
+  compiled with no assignment is still recompiled, with a warning.
 - A string is closed by its quote on the same line; a quoted `"("` is text, not a parenthesis.
 - A variable can't be declared again with another type (a lambda's own declaration can).
 - Expressions nest at most 256 levels deep.
@@ -101,4 +103,8 @@ it as the GECK does:
   rest up to the `)`;
 - `.Cmd` with no reference before the `.`;
 - a short hex name read as a FormID (`AddItem f 1` is Caps001, `MoveTo 14` the player);
-- arguments to a Begin block that takes none.
+- arguments to a Begin block that takes none, and arguments past a vanilla command's last
+  parameter;
+- an operator where an operand belongs (`a && && b`), and two minus signs in a row (`--60`);
+- a comma right after a number in an expression (`if a == 1, b == 1`), kept in the number;
+- an axis longer than one letter (`GetAngle zang`).

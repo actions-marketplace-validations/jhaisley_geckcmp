@@ -214,6 +214,9 @@ struct Compiler<'a> {
     started: bool,
     /// How deeply the expression being compiled nests.
     depth: usize,
+    /// Inside an xNVSE expression (not counting a lambda's own statements)? xNVSE's parser
+    /// labels the references it adds apart from the GECK's (see `form_ref`).
+    in_nvse: bool,
 }
 
 use std::collections::HashMap;
@@ -306,6 +309,7 @@ fn compile_once(
         named: false,
         started: false,
         depth: 0,
+        in_nvse: false,
     };
     // a statement with an unclosed `(` goes on over the next lines (an inline
     // `(begin function {} ... end)`); the lines are kept apart by NEWLINE tokens
@@ -553,7 +557,14 @@ impl Compiler<'_> {
         if copies.len() < 2 {
             return self.reference_at(entry, last);
         }
-        let key = name.to_ascii_lowercase();
+        // xNVSE's expression parser finds and adds references under labels of its own: the
+        // GECK-compiled TFLetterThing has the player twice, `Begin OnTriggerEnter player`
+        // using the first and `let s := player.GetName` the second
+        let key = if self.in_nvse {
+            format!("nvse:{}", name.to_ascii_lowercase())
+        } else {
+            name.to_ascii_lowercase()
+        };
         if !self.spellings.iter().any(|s| s.0 == key) {
             self.spellings.push((key.clone(), copies.len()));
         }
@@ -1133,7 +1144,17 @@ impl Compiler<'_> {
             }
         }
         if args.len() > cmd.params.len() {
-            return Err(format!("too many arguments for {}", cmd.name));
+            // the GECK's own parser stops after the last parameter and ignores the rest
+            // (`Begin OnTriggerEnter RefA RefB`)
+            if cmd.parse != ParseKind::Vanilla {
+                return Err(format!("too many arguments for {}", cmd.name));
+            }
+            self.warn(format!(
+                "{} takes {} argument(s); the rest are ignored",
+                cmd.name,
+                cmd.params.len()
+            ));
+            args.truncate(cmd.params.len());
         }
         let mut p = Vec::new();
         push_u16(&mut p, len16(args.len())?);
@@ -1232,12 +1253,20 @@ impl Compiler<'_> {
                 p.extend(text.bytes());
             }
             0x08 => {
-                if !matches!(text.to_ascii_lowercase().as_str(), "x" | "y" | "z") {
+                // the GECK reads only the first letter: `GetAngle zang` is `GetAngle Z`
+                let axis = text.bytes().next().map(|b| b.to_ascii_lowercase());
+                if !matches!(axis, Some(b'x' | b'y' | b'z')) {
                     let label = slot
                         .map(|s| s.label.trim())
                         .filter(|l| !l.is_empty())
                         .unwrap_or("Axis");
                     return Err(format!("Axis (X,Y,Z) required for parameter {label}."));
+                }
+                if text.len() > 1 {
+                    self.warn(format!(
+                        "{text} read as axis {}",
+                        text[..1].to_ascii_uppercase()
+                    ));
                 }
                 p.push(text.as_bytes()[0].to_ascii_uppercase());
             }
@@ -1454,7 +1483,15 @@ impl Compiler<'_> {
 
     /// Precedence climbing; binary operators are written after both operands.
     fn expr_bp_at(&mut self, t: &[Tok], pos: &mut usize, min: u8, out: &mut Vec<u8>) -> R<()> {
-        self.operand(t, pos, out)?;
+        // a binary operator where an operand belongs (`a && && b`): the GECK converts to postfix
+        // with an operator stack and never checks for operands, so the slot stays empty and the
+        // operator joins the chain. `-` is unary minus there.
+        match t.get(*pos) {
+            Some(Tok::Op(op)) if op != "-" && binary_prec(op).is_some() => {
+                self.warn(format!("missing operand before {op}"));
+            }
+            _ => self.operand(t, pos, out)?,
+        }
         // an operand right after another, with no operator between (`GetWeaponItemMod 2 W 2`,
         // one argument too many; `Timer GetSecondsPassed`, a missing `+`): the GECK writes it
         // as one more operand
@@ -1463,16 +1500,7 @@ impl Compiler<'_> {
             self.operand(t, pos, out)?;
         }
         while let Some(Tok::Op(op)) = t.get(*pos) {
-            // in the GECK, || binds tighter than &&
-            let prec = match op.as_str() {
-                "&&" => 1,
-                "||" => 2,
-                "==" | "!=" => 3,
-                "<" | ">" | "<=" | ">=" => 4,
-                "+" | "-" => 5,
-                "*" | "/" | "%" => 6,
-                _ => break,
-            };
+            let Some(prec) = binary_prec(op) else { break };
             if prec < min {
                 break;
             }
@@ -1499,6 +1527,13 @@ impl Compiler<'_> {
             }
             Tok::Op(o) if o == "-" => {
                 // unary minus, even on a literal: the operand, then a postfix ~
+                if t.get(*pos).is_some_and(|x| x.is_op("-")) {
+                    // `--60`: the GECK's operator stack pops this ~ when the next arrives, so
+                    // it comes first (`~ 60 ~`)
+                    self.warn("two minus signs in a row".into());
+                    out.extend_from_slice(b" ~");
+                    return self.operand(t, pos, out);
+                }
                 self.operand(t, pos, out)?;
                 out.extend_from_slice(b" ~");
                 Ok(())
@@ -1506,6 +1541,13 @@ impl Compiler<'_> {
             Tok::Num(n) => {
                 out.push(b' ');
                 out.extend(n.bytes());
+                // `x == 1, y == 1`: the GECK splits an expression at spaces and operators, so
+                // a comma after a number stays in its token
+                if t.get(*pos).is_some_and(|x| x.is_op(",")) {
+                    self.warn(format!("{n}, read as one token"));
+                    out.push(b',');
+                    *pos += 1;
+                }
                 Ok(())
             }
             Tok::Ident(name) => {
@@ -1731,6 +1773,19 @@ fn split_args(t: &[Tok]) -> R<(Vec<Vec<Tok>>, bool)> {
         }
     }
     Ok((args, false))
+}
+
+/// A binary operator's precedence in GECK expressions; in the GECK, || binds tighter than &&.
+fn binary_prec(op: &str) -> Option<u8> {
+    Some(match op {
+        "&&" => 1,
+        "||" => 2,
+        "==" | "!=" => 3,
+        "<" | ">" | "<=" | ">=" => 4,
+        "+" | "-" => 5,
+        "*" | "/" | "%" => 6,
+        _ => return None,
+    })
 }
 
 #[cfg(test)]

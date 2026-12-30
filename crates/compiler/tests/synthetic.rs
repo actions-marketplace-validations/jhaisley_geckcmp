@@ -37,6 +37,8 @@ const OP_GIVE: u16 = 0x1200;
 const OP_PING: u16 = 0x1201;
 const OP_PING_OLD: u16 = 0x1299;
 const OP_PING_JIP: u16 = 0x1298;
+/// An earlier command named TestPing, which the table's later TestPing replaced.
+const OP_PING_SHADOW: u16 = 0x1297;
 const OP_STAT: u16 = 0x1202;
 const OP_MSG: u16 = 0x1203;
 const OP_LOOKUP: u16 = 0x1204;
@@ -149,6 +151,13 @@ impl Mock {
             command("TestPing_OLD", OP_PING_OLD, vec![], ParseKind::Vanilla),
             // a JIP LN command xNVSE later took the name of, like JIP_ar_Cat
             command("JIP_TestPing", OP_PING_JIP, vec![], ParseKind::Vanilla),
+            // stored under a name no script can write: Mock::shadowed hands it out
+            command(
+                "TestPing (earlier)",
+                OP_PING_SHADOW,
+                vec![],
+                ParseKind::Vanilla,
+            ),
             // a string and an xNVSE double (type 0x2C), like JIP's AuxVarSetFlt
             command(
                 "TestSetDouble",
@@ -297,6 +306,14 @@ impl Mock {
 impl Env for Mock {
     fn command(&self, name: &str) -> Option<&Command> {
         self.commands.get(&name.to_lowercase())
+    }
+
+    fn shadowed(&self, name: &str) -> Vec<&Command> {
+        let shadow = self.commands.get("testping (earlier)");
+        shadow
+            .filter(|_| name.eq_ignore_ascii_case("TestPing"))
+            .into_iter()
+            .collect()
     }
 
     fn block(&self, name: &str) -> Option<&Command> {
@@ -1011,6 +1028,90 @@ fn command_renamed_for_jip_follows_the_record() {
 }
 
 #[test]
+fn command_registered_twice_follows_the_record() {
+    // two plugins register SetLinkedReference (0x2281 and 0x2634): a record compiled with the
+    // earlier one keeps it
+    let prior = Prior {
+        code: OP_PING_SHADOW.to_le_bytes().to_vec(),
+        ..Default::default()
+    };
+    let c = build("TestPing", &prior).code;
+    assert!(has(&c, &OP_PING_SHADOW.to_le_bytes()), "{c:02x?}");
+    assert!(has(&code("TestPing"), &OP_PING.to_le_bytes()));
+}
+
+#[test]
+fn missing_operand_keeps_the_operator() {
+    // `a && && b`: the GECK's operator stack pops the first && when it meets the second, so
+    // the postfix is `a && b &&`
+    let c = code(
+        "short a
+short b
+if a && && b
+endif",
+    );
+    assert!(has(&c, b" s  && s  &&"), "{c:02x?}");
+}
+
+#[test]
+fn double_minus_pops_the_first() {
+    let c = code(
+        "short a
+if a <= --60
+endif",
+    );
+    assert!(has(&c, b" ~ 60 ~ <="), "{c:02x?}");
+    // one minus is unchanged
+    assert!(has(
+        &code(
+            "short a
+if a <= -60
+endif"
+        ),
+        b" 60 ~ <="
+    ));
+}
+
+#[test]
+fn comma_after_a_number_stays_in_it() {
+    let c = code("short a\r\nif a == 1, a == 2\r\nendif");
+    assert!(has(&c, b" 1,"), "{c:02x?}");
+}
+
+#[test]
+fn axis_reads_the_first_letter() {
+    assert_eq!(code("TestGetPos zang"), code("TestGetPos z"));
+    assert!(!build("TestGetPos zang", &Prior::default())
+        .warnings
+        .is_empty());
+}
+
+#[test]
+fn extra_argument_to_a_vanilla_command_is_ignored() {
+    let src = |b: &str| format!("scn T\r\nbegin OnTest {b}\r\nend\r\n");
+    let one = compile(&src("TestMiscRef"), &Mock::new(), &Prior::default()).unwrap();
+    let two = compile(
+        &src("TestMiscRef TestMiscRef"),
+        &Mock::new(),
+        &Prior::default(),
+    )
+    .unwrap();
+    assert_eq!(one.code, two.code);
+    assert_eq!(two.warnings.len(), 1, "{:?}", two.warnings);
+}
+
+#[test]
+fn let_without_assignment_only_in_an_existing_record() {
+    let (_, m) = body_error("short x\r\nlet TestPing");
+    assert!(m.contains("assignment"), "{m}");
+    let prior = Prior {
+        code: vec![0x1d, 0, 0, 0],
+        ..Default::default()
+    };
+    assert!(!build("short x\r\nlet TestPing", &prior).warnings.is_empty());
+}
+
+#[test]
 fn comma_after_a_parenthesized_argument_ends_the_arguments() {
     // xNVSE stops at the comma and drops the rest, up to the closing parenthesis
     let c = code("short x\r\nlet x := (TestNum (x) (x), (x))");
@@ -1287,7 +1388,7 @@ fn references_in_scripts_are_persistent() {
 #[test]
 fn axis_is_x_y_or_z() {
     assert!(!code("TestGetPos z").is_empty());
-    let (_, m) = body_error("TestGetPos Zed");
+    let (_, m) = body_error("TestGetPos Wed");
     assert_eq!(m, "Axis (X,Y,Z) required for parameter Axis.");
 }
 
