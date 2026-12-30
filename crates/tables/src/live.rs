@@ -16,7 +16,7 @@ use windows_sys::Win32::System::Memory::{
     VirtualQueryEx, MEMORY_BASIC_INFORMATION, MEM_COMMIT, PAGE_GUARD, PAGE_NOACCESS,
 };
 use windows_sys::Win32::System::Threading::{
-    OpenProcess, PROCESS_QUERY_INFORMATION, PROCESS_VM_READ,
+    OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_VM_READ,
 };
 
 struct Process(HANDLE);
@@ -54,14 +54,14 @@ impl Process {
         let mut out = Vec::new();
         for chunk in 0..8u32 {
             // read in small chunks so a string near the end of a page still works
-            let base = addr + chunk * 64;
+            let base = addr.wrapping_add(chunk * 64);
             let bytes = match self.read(base, 64) {
                 Some(b) => b,
                 None => {
                     // fall back to byte reads at a page boundary
                     let mut v = Vec::new();
                     for i in 0..64 {
-                        match self.read(base + i, 1) {
+                        match self.read(base.wrapping_add(i), 1) {
                             Some(b) => v.push(b[0]),
                             None => break,
                         }
@@ -83,6 +83,16 @@ impl Process {
         }
         None
     }
+}
+
+/// Open the process for reading its memory and querying its memory map, and nothing more.
+fn open(exe: &str, pid: u32) -> Result<Process> {
+    let handle =
+        unsafe { OpenProcess(PROCESS_VM_READ | PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if handle.is_null() {
+        bail!("cannot open {exe} (pid {pid}) for reading");
+    }
+    Ok(Process(handle))
 }
 
 fn find_pid(exe: &str) -> Result<u32> {
@@ -146,11 +156,7 @@ fn read_entry(p: &Process, addr: u32) -> Option<Command> {
 /// the old executable has no ASLR, and xNVSE edits its entries in place) from a running GECK.
 pub fn extract_running_blocks(exe: &str, va: u32, count: usize) -> Result<Vec<Command>> {
     let pid = find_pid(exe)?;
-    let handle = unsafe { OpenProcess(PROCESS_VM_READ | PROCESS_QUERY_INFORMATION, 0, pid) };
-    if handle.is_null() {
-        bail!("cannot open {exe} (pid {pid}) for reading");
-    }
-    let p = Process(handle);
+    let p = open(exe, pid)?;
     (0..count)
         .map(|i| {
             read_entry(&p, va + (i * 0x28) as u32)
@@ -162,17 +168,15 @@ pub fn extract_running_blocks(exe: &str, va: u32, count: usize) -> Result<Vec<Co
 /// Read the full script command table (opcode 0x1000 and up) from a running GECK.
 pub fn extract_running(exe: &str) -> Result<Vec<Command>> {
     let pid = find_pid(exe)?;
-    let handle = unsafe { OpenProcess(PROCESS_VM_READ | PROCESS_QUERY_INFORMATION, 0, pid) };
-    if handle.is_null() {
-        bail!("cannot open {exe} (pid {pid}) for reading");
-    }
-    let p = Process(handle);
+    let p = open(exe, pid)?;
 
     // scan every readable committed region for opcode 0x1000 at +0x08 of an entry, then walk
     // forward while opcodes stay consecutive; the longest run is the live table
     let mut best: Vec<Command> = Vec::new();
-    let mut addr: usize = 0x10000;
-    while addr < 0x8000_0000 {
+    // the whole 32-bit address space: a GECK patched to be large address aware (4GB patch) keeps
+    // data above 2GB
+    let mut addr: u64 = 0x10000;
+    while addr < 0x1_0000_0000 {
         let mut mbi: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
         let n = unsafe {
             VirtualQueryEx(
@@ -185,18 +189,18 @@ pub fn extract_running(exe: &str) -> Result<Vec<Command>> {
         if n == 0 {
             break;
         }
-        let base = mbi.BaseAddress as usize;
-        let size = mbi.RegionSize;
+        let base = mbi.BaseAddress as u64;
+        let size = mbi.RegionSize as u64;
         let readable = mbi.State == MEM_COMMIT
             && mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD) == 0
             && mbi.Protect != 0;
-        if readable && size < 256 << 20 {
-            if let Some(bytes) = p.read(base as u32, size) {
+        if readable && size < 256 << 20 && base + size <= 0x1_0000_0000 {
+            if let Some(bytes) = p.read(base as u32, size as usize) {
                 let needle = 0x1000u32.to_le_bytes();
                 let mut i = 8;
                 while i + 4 <= bytes.len() {
                     if bytes[i..i + 4] == needle && (i - 8) % 4 == 0 {
-                        let start = (base + i - 8) as u32;
+                        let start = (base + i as u64 - 8) as u32;
                         let mut table = Vec::new();
                         let mut a = start;
                         while let Some(cmd) = read_entry(&p, a) {
@@ -204,7 +208,10 @@ pub fn extract_running(exe: &str) -> Result<Vec<Command>> {
                                 break;
                             }
                             table.push(cmd);
-                            a += 0x28;
+                            match a.checked_add(0x28) {
+                                Some(n) => a = n,
+                                None => break,
+                            }
                         }
                         if table.len() > best.len() {
                             best = table;

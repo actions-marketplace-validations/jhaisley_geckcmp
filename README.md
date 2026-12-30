@@ -23,8 +23,10 @@ master files hold about 2,500 such scripts.
 geckcmp needs the game's script command tables (names, opcodes, parameter types). They are not
 included in this repository. `geckcmp extract` reads them from your own installed `Geck.exe`,
 and `geckcmp extract --live` adds the xNVSE and plugin commands from a running GECK. They are
-stored in `local/` under the current folder, which is gitignored. Tests that use game files read
-your installed copies and are skipped by default.
+stored in `local/` under the current folder. When geckcmp creates `local/` it also writes a
+`local/.gitignore` containing `*`, so nothing in it can be committed by accident (it leaves an
+existing `.gitignore` alone; this repository's own `.gitignore` covers `/local` too). Tests that
+use game files read your installed copies and are skipped by default.
 
 ## Usage
 
@@ -33,6 +35,9 @@ geckcmp extract                     # vanilla tables from your Geck.exe -> local
 geckcmp extract --live              # also read the full table (xNVSE + plugins) from a running GECK
                                     # -> local/tables/all.json (start the GECK through your mod
                                     # manager first, so xNVSE and its plugins are loaded)
+                                    # fails, writing nothing, if the running GECK disagrees with
+                                    # Geck.exe on disk about the vanilla commands
+                                    # (--allow-mismatch writes all.json anyway)
 geckcmp verify FalloutNV.esm        # compile every script, compare with the GECK's bytecode
 geckcmp compile My.esp --scripts src/   # compile every script (from src/<EditorID>.gek, else the
                                         # stored source) and write the results into the plugin
@@ -47,6 +52,20 @@ geckcmp compile My.esp --scripts src/   # src/<Record>.<n>.gek: the source of th
                                         # <Record> its EditorID, or its FormID in hex)
 geckcmp index FalloutNV.esm DeadMoney.esm ...   # small copies of masters for compiling elsewhere
 ```
+
+### Exit codes
+
+| Code | Meaning |
+|---|---|
+| 0 | success (`verify`: at least one script, and every script compiled to its stored bytecode) |
+| 1 | an error (a missing file or master, a script that fails to compile in `compile`...) |
+| 2 | bad command line (from the argument parser) |
+| 3 | `verify` only: some scripts failed to compile or differ from the stored bytecode |
+| 4 | `verify` only: no scripts found to check (the plugin has none, or `--only` matched none) |
+
+Text taken from a plugin (EditorIDs, names) is printed with control characters, newlines
+included, escaped as `\xNN`, so a hostile plugin cannot forge lines in a CI log.
+`geckcmp index` refuses to write an index over the master it reads from.
 
 ### New scripts
 
@@ -130,11 +149,19 @@ own copy, for example on a
 [self-hosted runner](https://docs.github.com/actions/hosting-your-own-runners). Store them
 outside the checkout: `actions/checkout` deletes ignored files such as `local/`.
 
+> **Warning: self-hosted runners and pull requests.** In a public repository, a workflow that
+> runs on `pull_request` runs a fork's code, which can be anything, on your runner with your game
+> files and network access. That is why the example below triggers on `push` only. Don't use a
+> self-hosted runner for pull requests from forks of a public repository; see GitHub's
+> [security hardening for self-hosted runners](https://docs.github.com/actions/security-for-github-actions/security-guides/security-hardening-for-github-actions#hardening-for-self-hosted-runners).
+> For fork pull requests, use a GitHub-hosted runner with the small [index](#compiling-without-the-game)
+> of the masters instead, or run the check after a maintainer has reviewed the change.
+
 Check that every script in the plugin still compiles to the bytecode it holds:
 
 ```yaml
 name: Scripts
-on: [push, pull_request]
+on: [push]
 jobs:
   verify:
     runs-on: [self-hosted, linux]
@@ -173,8 +200,13 @@ Inputs:
 | `tables` | `local/tables/all.json`, else `vanilla.json` | the command tables |
 | `scripts` | | `compile`: a folder of `<EditorID>.gek` sources |
 | `args` | | more arguments, one per line (`--dry-run`, `--load`, `--no-packs`...) |
-| `fail-on-mismatch` | `true` | `verify`: fail unless every script matches |
-| `version` | `latest` | which geckcmp release to use |
+| `fail-on-mismatch` | `true` | `verify`: fail unless every script matches. With `false`, scripts that differ don't fail the step, but a real error (a missing master, no scripts found) still does |
+| `version` | the release matching the action's own ref | which geckcmp release to use: a tag like `v0.2.1`, or `latest` |
+
+Pin the action to a release tag (`jhaisley/geckcmp@v0.2.1`) and it runs that release's binary;
+at a branch or a commit SHA it falls back to the latest release (and says so in the log).
+The action checks the downloaded archive against the release's `SHA256SUMS` and fails if it
+doesn't match; releases before v0.2.2 have no `SHA256SUMS`, which only draws a warning.
 
 `verify` sets the outputs `matched` and `total` and writes its result to the job summary. The
 action needs PowerShell 7 (`pwsh`) on the runner; GitHub's hosted runners have it. It uses the

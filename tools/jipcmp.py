@@ -11,6 +11,7 @@ Exits 1 when anything differs.
 """
 import argparse, glob, json, os, re, sys
 from collections import defaultdict
+from safeeval import safe_eval
 
 ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
 ap.add_argument("source", help="JIP-LN-NVSE checkout")
@@ -42,7 +43,7 @@ def enum_block(text, name):
         k, _, v = part.partition("=")
         if v.strip():
             try:
-                i = int(eval(v.strip(), {}, out))
+                i = int(safe_eval(v.strip(), out))
             except Exception:
                 pass
         out[k.strip()] = i
@@ -54,13 +55,13 @@ tok = enum_block(ct, "TokenTypes")
 vals = dict(tok)
 for m in re.finditer(r"\b(k(?:NVSE)?ParamType_\w+)\s*=\s*([^,\n}]+)", ct):
     try:
-        vals[m.group(1)] = int(eval(m.group(2).strip(), {}, vals))
+        vals[m.group(1)] = int(safe_eval(m.group(2).strip(), vals))
     except Exception:
         pass
 
 def type_value(expr):
     try:
-        return int(eval(re.sub(r"\b\w+::", "", expr), {}, vals))
+        return int(safe_eval(re.sub(r"\b\w+::", "", expr), vals))
     except Exception:
         return None
 
