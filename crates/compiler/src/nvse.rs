@@ -109,6 +109,36 @@ pub(crate) fn radix_literal(text: &str) -> Option<u64> {
     u64::from_str_radix(digits, radix).ok()
 }
 
+/// ForEachAlt's value and key arguments are variables (a `V` token alone), and the key is a
+/// number or string variable, as xNVSE checks when it compiles them. `args` is the count, then
+/// each argument with its length.
+fn check_foreachalt(args: &[u8]) -> R<()> {
+    let mut at = 1;
+    for i in 0..args.first().copied().unwrap_or(0) as usize {
+        let len = args
+            .get(at..at + 2)
+            .map(|b| u16::from_le_bytes([b[0], b[1]]) as usize)
+            .ok_or("ForEachAlt arguments end early")?;
+        let arg = args.get(at + 2..at + len).unwrap_or_default();
+        at += len;
+        let (expected, ok) = match i {
+            1 => ("Variable", arg.len() == 6 && arg[0] == b'V'),
+            2 => (
+                "StringVar or NumericVar",
+                arg.len() == 6 && arg[0] == b'V' && arg[1] <= 2,
+            ),
+            _ => continue,
+        };
+        if !ok {
+            return Err(format!(
+                "Invalid expression for parameter {}. Expected {expected}.",
+                i + 1
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Prefix an argument with its length (the length counts its own two bytes).
 fn sized(arg: Vec<u8>) -> R<Vec<u8>> {
     let mut out = Vec::new();
@@ -199,14 +229,24 @@ impl Compiler<'_> {
         let t = self.inline_declaration(t)?;
         let cmd = self.nvse_command(head)?;
         let mut pos = 0;
-        let expr = self.nv_expr(t, &mut pos, 0)?;
+        // the end-of-loop offset, filled in by `loop`
+        let mut p = vec![0, 0, 0, 0];
+        if head.eq_ignore_ascii_case("foreachalt") {
+            // `ForEachAlt aSource vValue [vKey]`: xNVSE parses its arguments like any
+            // command's (count, then each sized expression) and checks their types
+            let args = self.expression_args(&cmd, t, &mut pos)?;
+            check_foreachalt(&args)?;
+            p.extend(args);
+        } else {
+            let expr = self.nv_expr(t, &mut pos, 0)?;
+            p.push(1);
+            // the expression length counts its own two bytes
+            push_u16(&mut p, len16(expr.len() + 2)?);
+            p.extend(expr);
+        }
         if pos != t.len() {
             return Err(format!("unexpected {} after {head}", t[pos].text()));
         }
-        let mut p = vec![0, 0, 0, 0, 1];
-        // the expression length counts its own two bytes
-        push_u16(&mut p, len16(expr.len() + 2)?);
-        p.extend(expr);
         self.loops.push(LoopFrame {
             field: self.out.code.len() + 4,
             ifs: self.ifs.len(),

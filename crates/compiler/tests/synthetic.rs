@@ -56,6 +56,7 @@ const OP_WHILE: u16 = 0x153B;
 const OP_LOOP: u16 = 0x153C;
 const OP_CONTINUE: u16 = 0x153E;
 const OP_BREAK: u16 = 0x153F;
+const OP_FOREACH_ALT: u16 = 0x1670;
 const OP_CALL: u16 = 0x1545;
 const OP_SET_VALUE: u16 = 0x1546;
 /// A command taking a function, like xNVSE's CallWhen or CallAfterSeconds.
@@ -233,6 +234,20 @@ impl Mock {
         let commands = commands.into_iter().chain([
             special("while", OP_WHILE, "while"),
             special("ForEach", 0x153D, "while"),
+            // an array, a variable, and an optional number or string variable, like xNVSE's
+            command(
+                "ForEachAlt",
+                OP_FOREACH_ALT,
+                vec![
+                    param(0x8040),
+                    param(0x0800_0400),
+                    Param {
+                        optional: true,
+                        ..param(0x0800_2400)
+                    },
+                ],
+                ParseKind::Special("while".into()),
+            ),
             special("loop", OP_LOOP, "loop"),
             special("continue", OP_CONTINUE, "continue"),
             special("break", OP_BREAK, "continue"),
@@ -867,6 +882,67 @@ fn arrow_function_body_may_be_an_assignment() {
 }
 
 #[test]
+fn foreachalt_passes_values_into_variables() {
+    let c = code(
+        "array_var a
+int v
+string_var k
+ForEachAlt a v k
+break
+loop",
+    );
+    // opcode, length, the end-of-loop offset, then three sized arguments: each a variable
+    let at = c
+        .windows(2)
+        .position(|w| w == OP_FOREACH_ALT.to_le_bytes())
+        .unwrap();
+    let args = &c[at + 8..];
+    assert_eq!(args[0], 3, "{c:02x?}");
+    let var = |kind: u8, index: u8| [8, 0, b'V', kind, 0, 0, index, 0];
+    assert_eq!(&args[1..9], &var(3, 1));
+    assert_eq!(&args[9..17], &var(1, 2));
+    assert_eq!(&args[17..25], &var(2, 3));
+    // the offset points past `loop`, to the block's End
+    let end = u32::from_le_bytes(c[at + 4..at + 8].try_into().unwrap()) as usize;
+    assert_eq!(end, c.len() - 4, "{c:02x?}");
+    // the key is optional
+    let c = code(
+        "array_var a
+ref r
+ForEachAlt a r
+loop",
+    );
+    assert!(has(&c, &OP_FOREACH_ALT.to_le_bytes()), "{c:02x?}");
+}
+
+#[test]
+fn foreachalt_checks_its_variables() {
+    let (_, m) = body_error(
+        "array_var a
+ForEachAlt a 5
+loop",
+    );
+    assert_eq!(m, "Invalid expression for parameter 2. Expected Variable.");
+    let (_, m) = body_error(
+        "array_var a
+int v
+array_var k
+ForEachAlt a v k
+loop",
+    );
+    assert_eq!(
+        m,
+        "Invalid expression for parameter 3. Expected StringVar or NumericVar."
+    );
+    let (_, m) = body_error(
+        "array_var a
+ForEachAlt a
+loop",
+    );
+    assert!(m.contains("missing"), "{m}");
+}
+
+#[test]
 fn foreach_in_parentheses() {
     let src = |s: &str| format!("array_var b\r\n{s}\r\nloop");
     assert_eq!(
@@ -1050,7 +1126,7 @@ short b
 if a && && b
 endif",
     );
-    assert!(has(&c, b" s  && s  &&"), "{c:02x?}");
+    assert!(has(&c, b" s\x01\x00 && s\x02\x00 &&"), "{c:02x?}");
 }
 
 #[test]

@@ -649,7 +649,7 @@ impl Compiler<'_> {
                 let rest = self.inline_declaration(&t[1..])?;
                 self.let_statement(rest)
             }
-            "while" | "foreach" => self.loop_start(&head, &t[1..]),
+            "while" | "foreach" | "foreachalt" => self.loop_start(&head, &t[1..]),
             "loop" => self.loop_end(),
             "continue" | "break" => self.loop_jump(&head, &t[1..]),
             "begin" => self.begin(&t[1..]),
