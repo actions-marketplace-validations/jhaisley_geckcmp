@@ -1,8 +1,8 @@
 //! Compare geckcmp's output with the GECK's for every compiled script in a plugin.
 
-use crate::env::{record_vars, Env};
+use crate::env::{subrecord_vars, Env};
 use crate::{compile, Prior, RefEntry};
-use geckcmp_esp::Record;
+use geckcmp_esp::{Record, Subrecord};
 
 #[derive(Debug)]
 pub enum Outcome {
@@ -145,16 +145,53 @@ pub fn verify_record(
     to_target: &dyn Fn(u32) -> u32,
 ) -> Option<Report> {
     let subs = rec.subrecords().ok()?;
-    let get = |sig: &[u8; 4]| subs.iter().find(|s| &s.sig == sig).map(|s| s.data.clone());
-    let source = get(b"SCTX")?;
     let editor_id = subs
         .iter()
         .find(|s| &s.sig == b"EDID")
         .map(|s| s.zstring())
         .unwrap_or_default();
+    verify_subs(editor_id, rec.form_id, &subs, env, to_target)
+}
+
+/// Verify each embedded script in a record (terminal menu items, dialogue results...), named
+/// `EDID[n]` by its place in the record.
+pub fn verify_embedded(rec: &Record, env: &dyn Env, to_target: &dyn Fn(u32) -> u32) -> Vec<Report> {
+    let Ok(subs) = rec.subrecords() else {
+        return Vec::new();
+    };
+    let editor_id = subs
+        .iter()
+        .find(|s| &s.sig == b"EDID")
+        .map(|s| s.zstring())
+        .unwrap_or_default();
+    crate::embedded::blocks(&subs)
+        .into_iter()
+        .enumerate()
+        .filter(|(_, b)| crate::embedded::source(&subs[b.clone()]).is_some())
+        .filter_map(|(n, b)| {
+            verify_subs(
+                format!("{editor_id}[{n}]"),
+                rec.form_id,
+                &subs[b],
+                env,
+                to_target,
+            )
+        })
+        .collect()
+}
+
+fn verify_subs(
+    editor_id: String,
+    form_id: u32,
+    subs: &[Subrecord],
+    env: &dyn Env,
+    to_target: &dyn Fn(u32) -> u32,
+) -> Option<Report> {
+    let get = |sig: &[u8; 4]| subs.iter().find(|s| &s.sig == sig).map(|s| s.data.clone());
+    let source = get(b"SCTX")?;
     let schr = get(b"SCHR").unwrap_or_default();
     let scda = get(b"SCDA").unwrap_or_default();
-    let vars = record_vars(rec).unwrap_or_default();
+    let vars = subrecord_vars(subs);
     let geck_refs: Vec<RefEntry> = subs
         .iter()
         .filter_map(|s| match &s.sig {
@@ -176,7 +213,7 @@ pub fn verify_record(
     let report = |outcome| {
         Some(Report {
             editor_id: editor_id.clone(),
-            form_id: rec.form_id,
+            form_id,
             outcome,
         })
     };

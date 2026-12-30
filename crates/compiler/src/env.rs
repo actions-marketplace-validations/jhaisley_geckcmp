@@ -137,13 +137,20 @@ impl<'a> Project<'a> {
 
 /// Variables of a script record (SLSD + SCVR pairs).
 pub fn record_vars(rec: &geckcmp_esp::Record) -> Option<Vec<Var>> {
-    let subs = rec.subrecords().ok()?;
+    Some(subrecord_vars(&rec.subrecords().ok()?))
+}
+
+/// Variables in a run of subrecords (a script record's, or one embedded script's).
+pub fn subrecord_vars(subs: &[geckcmp_esp::Subrecord]) -> Vec<Var> {
     let mut vars: Vec<Var> = Vec::new();
     let mut pending: Option<(u32, u8)> = None;
     for s in subs {
         match &s.sig {
             b"SLSD" if s.data.len() >= 17 => {
-                pending = Some((u32::from_le_bytes(s.data[..4].try_into().ok()?), s.data[16]));
+                pending = Some((
+                    u32::from_le_bytes(s.data[..4].try_into().unwrap()),
+                    s.data[16],
+                ));
             }
             b"SCVR" => {
                 if let Some((index, flags)) = pending.take() {
@@ -166,7 +173,11 @@ pub fn record_vars(rec: &geckcmp_esp::Record) -> Option<Vec<Var>> {
         }
     }
     // SLSD only says integer or not; the declarations in the source give the full kind
-    if let Some(src) = subs_text(rec) {
+    if let Some(src) = subs
+        .iter()
+        .find(|s| &s.sig == b"SCTX")
+        .map(|s| s.data.iter().map(|&b| b as char).collect::<String>())
+    {
         for line in src.lines() {
             let mut words = crate::lexer::strip_comment(line).split_whitespace();
             if let (Some(kw), Some(name)) = (words.next(), words.next()) {
@@ -181,13 +192,7 @@ pub fn record_vars(rec: &geckcmp_esp::Record) -> Option<Vec<Var>> {
             }
         }
     }
-    Some(vars)
-}
-
-fn subs_text(rec: &geckcmp_esp::Record) -> Option<String> {
-    let subs = rec.subrecords().ok()?;
-    let s = subs.iter().find(|s| &s.sig == b"SCTX")?;
-    Some(s.data.iter().map(|&b| b as char).collect())
+    vars
 }
 
 impl Env for Project<'_> {

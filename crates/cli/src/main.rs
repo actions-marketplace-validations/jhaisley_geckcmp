@@ -60,6 +60,10 @@ enum Command {
         /// Ignore existing variable and reference numbering (as for never-compiled scripts).
         #[arg(long, hide = true)]
         fresh: bool,
+        /// Also compile the scripts embedded in other records (terminal menu-item results,
+        /// dialogue results...) from their stored text.
+        #[arg(long)]
+        embedded: bool,
     },
     /// Write an index of masters: a copy of each holding only what compiling against it
     /// needs (EditorIDs, FormIDs, script variables), for a machine without the game.
@@ -97,6 +101,10 @@ enum Command {
         /// Only check scripts whose EditorID contains this text.
         #[arg(long)]
         only: Option<String>,
+        /// Check the scripts embedded in other records (terminal menu-item results, dialogue
+        /// results...) instead of the script records.
+        #[arg(long)]
+        embedded: bool,
     },
 }
 
@@ -143,9 +151,18 @@ fn main() -> Result<()> {
             no_packs,
             show,
             only,
+            embedded,
         } => {
             let extra = extra_files(&plugin, &data, load, no_packs);
-            verify(&plugin, &data, &extra, tables, show, only.as_deref())
+            verify(
+                &plugin,
+                &data,
+                &extra,
+                tables,
+                show,
+                only.as_deref(),
+                embedded,
+            )
         }
         Command::Compile {
             plugin,
@@ -157,6 +174,7 @@ fn main() -> Result<()> {
             out,
             dry_run,
             fresh,
+            embedded,
         } => compile(
             &plugin,
             scripts.as_deref(),
@@ -166,8 +184,11 @@ fn main() -> Result<()> {
             },
             tables,
             out.as_deref(),
-            dry_run,
-            fresh,
+            Mode {
+                dry_run,
+                fresh,
+                embedded,
+            },
         ),
     }
 }
@@ -287,8 +308,9 @@ fn verify(
     tables: Option<PathBuf>,
     show: usize,
     only: Option<&str>,
+    embedded: bool,
 ) -> Result<()> {
-    use geckcmp_compiler::verify::{verify_record, Outcome};
+    use geckcmp_compiler::verify::{verify_embedded, verify_record, Outcome};
     use std::collections::BTreeMap;
     let tables = load_tables(tables)?;
     let lo = geckcmp_esp::loadorder::LoadOrder::load_with(plugin, data, extra)?;
@@ -301,14 +323,18 @@ fn verify(
     let mut mismatches: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut scripts = Vec::new();
     lo.target().for_each_record(&mut |r| {
-        if &r.sig == b"SCPT" {
+        if (&r.sig == b"SCPT") != embedded {
             scripts.push(r);
         }
     });
-    for rec in scripts {
-        let Some(rep) = verify_record(rec, &env, &to_target) else {
-            continue;
-        };
+    let reports = scripts.into_iter().flat_map(|rec| {
+        if embedded {
+            verify_embedded(rec, &env, &to_target)
+        } else {
+            verify_record(rec, &env, &to_target).into_iter().collect()
+        }
+    });
+    for rep in reports {
         if only.is_some_and(|o| !rep.editor_id.to_lowercase().contains(&o.to_lowercase())) {
             continue;
         }
@@ -384,16 +410,28 @@ struct Files<'a> {
     extra: &'a [String],
 }
 
+/// How `compile` runs: write nothing, renumber from scratch, include embedded scripts.
+#[derive(Default)]
+struct Mode {
+    dry_run: bool,
+    fresh: bool,
+    embedded: bool,
+}
+
 fn compile(
     plugin: &std::path::Path,
     scripts: Option<&std::path::Path>,
     files: &Files,
     tables: Option<PathBuf>,
     out: Option<&std::path::Path>,
-    dry_run: bool,
-    fresh: bool,
+    mode: Mode,
 ) -> Result<()> {
-    use geckcmp_compiler::write::{compile_into, Change};
+    use geckcmp_compiler::write::{compile_embedded_into, compile_into, Change};
+    let Mode {
+        dry_run,
+        fresh,
+        embedded,
+    } = mode;
     let Files { data, extra } = *files;
     let tables = load_tables(tables)?;
     let sources = match scripts {
@@ -442,6 +480,17 @@ fn compile(
         let mut errors = Vec::new();
         next.for_each_record_mut(&mut |rec| {
             if &rec.sig != b"SCPT" {
+                if embedded && rec.subrecords()?.iter().any(|s| &s.sig == b"SCTX") {
+                    let edid = rec.editor_id()?.unwrap_or_default();
+                    match compile_embedded_into(rec, &env, fresh && pass == 1) {
+                        Ok(0) => {}
+                        Ok(_) => {
+                            changed += 1;
+                            rewritten.insert(edid);
+                        }
+                        Err(e) => errors.push(format!("{edid}: {e}")),
+                    }
+                }
                 return Ok(());
             }
             let edid = rec.editor_id()?.unwrap_or_default();
@@ -579,8 +628,7 @@ mod tests {
             &files,
             Some(here.join("tables.json")),
             Some(&dir.join("Out.esp")),
-            false,
-            false,
+            Mode::default(),
         );
         let out = Plugin::load(dir.join("Out.esp"));
         std::fs::remove_dir_all(&dir).unwrap();

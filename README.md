@@ -37,6 +37,9 @@ geckcmp verify FalloutNV.esm        # compile every script, compare with the GEC
 geckcmp compile My.esp --scripts src/   # compile every script (from src/<EditorID>.gek, else the
                                         # stored source) and write the results into the plugin
 geckcmp compile My.esp --dry-run        # report what would change, write nothing
+geckcmp compile My.esp --embedded       # also the scripts inside other records (terminal menu
+                                        # items, dialogue and quest-stage results), from their text
+geckcmp verify FalloutNV.esm --embedded # check those embedded scripts against the GECK's
 geckcmp index FalloutNV.esm DeadMoney.esm ...   # small copies of masters for compiling elsewhere
 ```
 

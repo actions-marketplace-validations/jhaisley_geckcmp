@@ -1,6 +1,6 @@
 //! Turn compiled output into a script record's subrecords, keeping what the GECK keeps.
 
-use crate::env::{record_vars, Env};
+use crate::env::{subrecord_vars, Env};
 use crate::{compile, Compiled, Prior, RefEntry};
 use geckcmp_esp::{Record, Subrecord};
 
@@ -11,15 +11,14 @@ fn u32le(b: &[u8], at: usize) -> u32 {
 }
 
 /// What the record holds now, as the starting point for numbering.
-pub fn prior_of(subs: &[Subrecord], rec: &Record) -> Prior {
+pub fn prior_of(subs: &[Subrecord]) -> Prior {
     let schr = subs
         .iter()
         .find(|s| &s.sig == b"SCHR")
         .map(|s| s.data.clone())
         .unwrap_or_default();
     Prior {
-        vars: record_vars(rec)
-            .unwrap_or_default()
+        vars: subrecord_vars(subs)
             .into_iter()
             .map(|v| (v.name, v.index, v.type_byte))
             .collect(),
@@ -109,7 +108,7 @@ pub fn compile_into(
     let prior = if fresh {
         Prior::default()
     } else {
-        prior_of(&old, rec)
+        prior_of(&old)
     };
     let out = compile(source, env, &prior)?;
     let new = script_subrecords(&old, source, &out);
@@ -158,4 +157,52 @@ fn same_script(a: &[Subrecord], b: &[Subrecord]) -> bool {
         (rest, vars)
     };
     norm(a) == norm(b)
+}
+
+/// Compile every embedded script in `rec` (terminal menu items and the like) from its stored
+/// text. Returns how many were rewritten; the record is only touched when one was.
+pub fn compile_embedded_into(
+    rec: &mut Record,
+    env: &dyn Env,
+    fresh: bool,
+) -> Result<usize, crate::Error> {
+    let err = |m: String, n: usize| crate::Error {
+        line: 0,
+        message: format!("embedded script {n}: {m}"),
+    };
+    let old = rec.subrecords().map_err(|e| err(e.to_string(), 0))?;
+    let mut new: Vec<Subrecord> = Vec::with_capacity(old.len());
+    let mut at = 0;
+    let mut changed = 0;
+    for (n, block) in crate::embedded::blocks(&old).into_iter().enumerate() {
+        new.extend_from_slice(&old[at..block.start]);
+        at = block.end;
+        let parts = &old[block.clone()];
+        let Some(source) = crate::embedded::source(parts) else {
+            new.extend_from_slice(parts);
+            continue;
+        };
+        let prior = if fresh {
+            Prior::default()
+        } else {
+            prior_of(parts)
+        };
+        let out = compile(&source, env, &prior).map_err(|e| crate::Error {
+            line: e.line,
+            message: format!("embedded script {n}: {}", e.message),
+        })?;
+        let built = script_subrecords(parts, &source, &out);
+        if same_script(parts, &built) {
+            new.extend_from_slice(parts);
+        } else {
+            new.extend(built);
+            changed += 1;
+        }
+    }
+    new.extend_from_slice(&old[at..]);
+    if changed > 0 {
+        rec.set_subrecords(&new)
+            .map_err(|e| err(e.to_string(), 0))?;
+    }
+    Ok(changed)
 }

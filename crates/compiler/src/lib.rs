@@ -4,6 +4,7 @@
 //! local variables (SLSD/SCVR) and the reference list (SCRO/SCRV). Variable indices come from the
 //! record being replaced, as in the GECK. See `docs/format-notes.md` for the encoding.
 
+pub mod embedded;
 pub mod env;
 pub mod lexer;
 mod nvse;
