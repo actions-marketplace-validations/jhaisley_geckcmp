@@ -126,6 +126,45 @@ What is left is mostly stale, as with the script records:
   `VeronicaHomeMarkerREF` (0x000E683A) was pointed at another reference (0x000E7376) without
   changing the text (bytecode differs).
 
+## Mods outside VNV
+
+Chosen for heavy xNVSE scripting rather than size, and tested on 2026-12-30 with geckcmp HEAD
+and the same tables as above (xNVSE 6.4.5, JIP LN 57.30, JohnnyGuitar 5.20, ShowOff 1.82).
+
+| Mod | Plugin | Identical | Main reasons for the rest |
+|---|---|---|---|
+| [Mojave Arsenal](https://www.nexusmods.com/newvegas/mods/62941) 3.3.3 | Mojave Arsenal.esp | 19 / 20 | command from a newer xNVSE (1) |
+
+Mojave Arsenal has no embedded scripts. The one left, MoArsenalQuestSCRIPT, calls `ar_Cat`.
+xNVSE 6.4.6 added its own `ar_Cat` (opcode 0x167E) and renamed JIP LN's to `JIP_ar_Cat`, and
+the mod was compiled with that newer xNVSE. With 6.4.5 installed geckcmp finds only JIP's
+(0x22C0). Updating xNVSE and rerunning `geckcmp extract --live` gives the new name. The run also
+found a geckcmp bug, now fixed (see "Fixed while testing": array parameters in a `Begin Function`
+header).
+
+Not testable this way: [Auto-Pickup](https://www.nexusmods.com/newvegas/mods/85813) is a JIP LN
+script-runner text file (`nvse/plugins/scripts/ln_*.txt`) that JIP compiles when the game
+starts, so there is no plugin and no GECK bytecode to compare with.
+
+## xNVSE plugins in the tables
+
+The tables come from a running GECK (`extract --live`), so a plugin's commands are supported once
+it is installed when the tables are extracted. Each plugin below was checked against its
+published source with the scripts in `tools/` (see the README): every command it registers is at
+the expected opcode, with the same name, short name, parameter types and optional flags.
+
+| Plugin | Version | Opcodes | Commands | Check |
+|---|---|---|---|---|
+| xNVSE | 6.4.5 | 0x1400.. | 615 | `tools/nvsecmp.py` |
+| JIP LN NVSE | 57.30 | 0x2200..0x2942 | 1,118 | `tools/jipcmp.py` |
+| JohnnyGuitar NVSE | 5.20 | 0x3100..0x324D | 334 | `tools/jgcmp.py` |
+| [ITR NVSE](https://www.nexusmods.com/newvegas/mods/96922) | 2.3.1 | 0x4008..0x410E | 133 | `tools/jgcmp.py --main itr-nvse/main.cpp` |
+
+ITR NVSE has no GECK-compiled mod in the test set yet, so its commands are checked against the
+source but not yet against GECK bytecode. A synthetic script using eight of them (`Sv_TrimStr`,
+`Sv_Join`, `GetRefsSortedByDistance`, `SetFallDamageMult`, `GetDistanceToGround`,
+`IsRadioPlaying`, `DisableKeyEx`, `FakeHit`) compiles, and each comes out at ITR's opcode.
+
 ## Fixed while testing
 
 - Source text ends at a NUL (many tools store SCTX with a terminator).
@@ -153,6 +192,8 @@ What is left is mostly stale, as with the script records:
   parameter (`SetUIStringEx ("..." + x) ...`); it was compiled as literal text.
 - The local array list at the end of a `Begin Function` header. Newer xNVSE versions list the
   script's array variables there, older ones list none, so a record keeps what its header has.
+  That includes an array parameter, which some versions list too (Mojave Arsenal's
+  MoArsenalEvPWBLootEdit); geckcmp used to drop it.
 - `%q` in xNVSE format strings becomes a quote, as `%r` becomes a newline.
 - When two plugins register a command of the same name (`SetLinkedRef`), the later one wins.
 - More argument forms inside expressions: a quest variable (`IsKeyPressed EMLean.iLeanLeftKey`),
