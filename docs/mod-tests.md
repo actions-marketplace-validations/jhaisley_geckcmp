@@ -213,6 +213,11 @@ What is left is mostly stale, as with the script records:
 - Commands xNVSE has since replaced (`CallAfterSeconds` was 0x1622 and is kept as
   `CallAfterSeconds_OLD`): a record whose bytecode has the old opcode, and not the new one, gets
   the old command.
+- A form of the wrong type for a command's parameter is an error, as in the GECK
+  (`SetEssential TestItem 1`: a MISC is not an actor base); geckcmp used to write it anyway,
+  and the script then misbehaved in game. Only the GECK's own parser checks this, so plugin
+  commands parsed by xNVSE, ref variables and parameter types whose rule isn't clear accept any
+  form.
 
 ## Running it
 

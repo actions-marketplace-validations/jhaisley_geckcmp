@@ -15,6 +15,17 @@ const QUEST: u32 = 0x0100_0803;
 const PLACED: u32 = 0x0100_0804;
 /// A form with a short FormID, as the game's early records have.
 const SHORT: u32 = 0x4240;
+// Forms with a record type, for parameter type checks (the others have none, so pass any check).
+/// A MISC item.
+const T_MISC: u32 = 0x0100_0810;
+/// An NPC_ base.
+const T_NPC: u32 = 0x0100_0811;
+/// A placed actor (ACHR) whose base is T_NPC.
+const T_ACTOR: u32 = 0x0100_0812;
+/// A placed object (REFR) whose base is T_MISC.
+const T_MISC_REF: u32 = 0x0100_0813;
+/// The player's base object.
+const PLAYER_BASE: u32 = 0x7;
 
 const OP_GIVE: u16 = 0x1200;
 const OP_PING: u16 = 0x1201;
@@ -26,6 +37,10 @@ const OP_SET_DOUBLE: u16 = 0x1205;
 const OP_NUM: u16 = 0x1206;
 const OP_OUT: u16 = 0x1207;
 const OP_ESSENTIAL: u16 = 0x1208;
+const OP_SET_ESSENTIAL: u16 = 0x1209;
+const OP_ADD_ITEM: u16 = 0x120A;
+const OP_ODD: u16 = 0x120B;
+const OP_PLUGIN_BASE: u16 = 0x120C;
 // xNVSE opcodes, as in its command table
 const OP_WHILE: u16 = 0x153B;
 const OP_LOOP: u16 = 0x153C;
@@ -44,6 +59,13 @@ fn param(type_id: u32) -> Param {
         label: String::new(),
         type_id,
         optional: false,
+    }
+}
+
+fn labeled(type_id: u32, label: &str) -> Param {
+    Param {
+        label: label.into(),
+        ..param(type_id)
     }
 }
 
@@ -79,6 +101,28 @@ impl Mock {
                 ParseKind::Vanilla,
             ),
             command("TestPing", OP_PING, vec![], ParseKind::Vanilla),
+            // like SetEssential and AddItem, checked against the forms' record types
+            command(
+                "TestSetEssential",
+                OP_SET_ESSENTIAL,
+                vec![labeled(0x19, "Actor Base"), param(0x01)],
+                ParseKind::Vanilla,
+            ),
+            command(
+                "TestAddItem",
+                OP_ADD_ITEM,
+                vec![labeled(0x32, "ObjectID"), param(0x01)],
+                ParseKind::Vanilla,
+            ),
+            // a parameter type geckcmp knows nothing about
+            command("TestOdd", OP_ODD, vec![param(0x99)], ParseKind::Vanilla),
+            // a plugin command with an actor-base parameter, parsed by xNVSE
+            command(
+                "TestPluginBase",
+                OP_PLUGIN_BASE,
+                vec![param(0x19)],
+                ParseKind::Nvse,
+            ),
             // an actor base (type 0x19) and an integer, like SetEssential
             command(
                 "TestEssential",
@@ -170,6 +214,10 @@ impl Mock {
                 ("testdup", ITEM),
                 ("testplaced", PLACED),
                 ("testshort", SHORT),
+                ("testmisc", T_MISC),
+                ("testnpc", T_NPC),
+                ("testactor", T_ACTOR),
+                ("testmiscref", T_MISC_REF),
             ]
             .into_iter()
             .map(|(n, f)| (n.to_string(), f))
@@ -240,7 +288,24 @@ impl Env for Mock {
     }
 
     fn base_form(&self, form_id: u32) -> Option<u32> {
-        (form_id == PLACED).then_some(ITEM)
+        match form_id {
+            PLACED => Some(ITEM),
+            T_ACTOR => Some(T_NPC),
+            T_MISC_REF => Some(T_MISC),
+            _ => None,
+        }
+    }
+
+    fn form_sig(&self, form_id: u32) -> Option<[u8; 4]> {
+        Some(*match form_id {
+            PLAYER => b"ACHR",
+            PLAYER_BASE => b"NPC_",
+            T_MISC => b"MISC",
+            T_NPC => b"NPC_",
+            T_ACTOR => b"ACHR",
+            T_MISC_REF => b"REFR",
+            _ => return None,
+        })
     }
 
     fn enum_value(&self, type_id: u32, name: &str) -> Option<u16> {
@@ -854,4 +919,70 @@ fn star_ends_a_commands_arguments() {
 #[test]
 fn quoted_editor_id_before_a_dot_is_the_form() {
     assert_eq!(code("\"TestItem\".TestPing"), code("TestItem.TestPing"));
+}
+
+fn compile_error(body: &str) -> String {
+    let source = format!(
+        "scn TestScript
+begin GameMode
+{body}
+end
+"
+    );
+    compile(&source, &Mock::new(), &Prior::default())
+        .err()
+        .unwrap_or_else(|| panic!("{body} compiled"))
+        .message
+}
+
+#[test]
+fn form_of_the_wrong_type_is_refused() {
+    assert_eq!(
+        compile_error("TestSetEssential TestMisc 1"),
+        "TestMisc is a MISC, not valid for parameter 1 (Actor Base) of TestSetEssential"
+    );
+    // a placed reference stands for its base, which is checked
+    assert_eq!(
+        compile_error("TestSetEssential TestMiscRef 1"),
+        "TestMiscRef's base is a MISC, not valid for parameter 1 (Actor Base) of TestSetEssential"
+    );
+    assert_eq!(
+        compile_error("TestAddItem TestNpc 1"),
+        "TestNpc is a NPC_, not valid for parameter 1 (ObjectID) of TestAddItem"
+    );
+    // a FormID in hex is checked like the EditorID
+    assert!(compile_error("TestSetEssential 01000810 1").contains("is a MISC"));
+}
+
+#[test]
+fn form_of_the_right_type_is_accepted() {
+    code("TestSetEssential TestNpc 1");
+    code("TestAddItem TestMisc 1");
+}
+
+#[test]
+fn actor_base_parameter_takes_a_placed_actor_or_the_player() {
+    let placed = build("TestSetEssential TestActor 1", &Prior::default());
+    assert_eq!(placed.refs, vec![RefEntry::Form(T_NPC)]);
+    // the player is a hardcoded ACHR whose base is the player NPC_
+    code("TestSetEssential player 1");
+    code("TestSetEssential PlayerREF 1");
+}
+
+#[test]
+fn ref_variables_are_not_checked() {
+    code(
+        "ref r
+set r to TestMisc
+TestSetEssential r 1",
+    );
+}
+
+#[test]
+fn unknown_parameter_types_and_xnvse_parsing_accept_any_form() {
+    code("TestOdd TestMisc");
+    code("TestOdd TestActor");
+    code("TestPluginBase TestMisc");
+    // a form with no known record type passes too
+    code("TestSetEssential TestItem 1");
 }
