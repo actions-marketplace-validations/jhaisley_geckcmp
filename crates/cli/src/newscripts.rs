@@ -399,13 +399,9 @@ mod tests {
         // record of that name holding embedded scripts, the compile stops instead
         let r = run(
             &[
-                gek("Real", "begin GameMode
-end
-"),
-                ("NoSuchTerminal.0.gek".into(), "scn x
-".into()),
-                ("0014DDD7.2.gek".into(), "scn x
-".into()),
+                gek("Real", "begin GameMode\nend\n"),
+                ("NoSuchTerminal.0.gek".into(), "scn x\r\n".into()),
+                ("0014DDD7.2.gek".into(), "scn x\r\n".into()),
             ],
             |_| {},
             Mode::default(),
