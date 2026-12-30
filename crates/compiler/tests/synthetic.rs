@@ -11,6 +11,10 @@ const MSG: u32 = 0x0100_0801;
 const FUNC: u32 = 0x0100_0802;
 /// A quest whose script has `int iKey` at index 3.
 const QUEST: u32 = 0x0100_0803;
+/// A placed reference whose base object is ITEM.
+const PLACED: u32 = 0x0100_0804;
+/// A form with a short FormID, as the game's early records have.
+const SHORT: u32 = 0x4240;
 
 const OP_GIVE: u16 = 0x1200;
 const OP_PING: u16 = 0x1201;
@@ -21,6 +25,7 @@ const OP_LOOKUP: u16 = 0x1204;
 const OP_SET_DOUBLE: u16 = 0x1205;
 const OP_NUM: u16 = 0x1206;
 const OP_OUT: u16 = 0x1207;
+const OP_ESSENTIAL: u16 = 0x1208;
 // xNVSE opcodes, as in its command table
 const OP_WHILE: u16 = 0x153B;
 const OP_LOOP: u16 = 0x153C;
@@ -74,6 +79,13 @@ impl Mock {
                 ParseKind::Vanilla,
             ),
             command("TestPing", OP_PING, vec![], ParseKind::Vanilla),
+            // an actor base (type 0x19) and an integer, like SetEssential
+            command(
+                "TestEssential",
+                OP_ESSENTIAL,
+                vec![param(0x19), param(0x01)],
+                ParseKind::Vanilla,
+            ),
             // what TestPing was before a newer version replaced it, like CallAfterSeconds_OLD
             command("TestPing_OLD", OP_PING_OLD, vec![], ParseKind::Vanilla),
             // a string and an xNVSE double (type 0x2C), like JIP's AuxVarSetFlt
@@ -156,6 +168,8 @@ impl Mock {
                 ("testfn", FUNC),
                 ("testquest", QUEST),
                 ("testdup", ITEM),
+                ("testplaced", PLACED),
+                ("testshort", SHORT),
             ]
             .into_iter()
             .map(|(n, f)| (n.to_string(), f))
@@ -223,6 +237,10 @@ impl Env for Mock {
                 type_byte: 1,
             }]
         })
+    }
+
+    fn base_form(&self, form_id: u32) -> Option<u32> {
+        (form_id == PLACED).then_some(ITEM)
     }
 
     fn enum_value(&self, type_id: u32, name: &str) -> Option<u16> {
@@ -807,4 +825,21 @@ fn comma_after_a_parenthesized_argument_ends_the_arguments() {
     // xNVSE stops at the comma and drops the rest, up to the closing parenthesis
     let c = code("short x\r\nlet x := (TestNum (x) (x), (x))");
     assert_eq!(c, code("short x\r\nlet x := (TestNum (x) (x))"));
+}
+
+#[test]
+fn reference_for_an_actor_base_parameter_is_its_base() {
+    // `SetEssential CraigBooneREF 1`: only the reference's base object is referenced
+    let placed = build("TestEssential TestPlaced 1", &Prior::default());
+    assert_eq!(placed.refs, vec![RefEntry::Form(ITEM)]);
+    assert_eq!(placed.code, code("TestEssential TestItem 1"));
+    // any other object parameter keeps the reference
+    let give = build("TestGive TestPlaced 1", &Prior::default());
+    assert_eq!(give.refs, vec![RefEntry::Form(PLACED)]);
+}
+
+#[test]
+fn dot_with_no_reference_is_the_bare_command() {
+    // `.evp` on a line of its own: no reference prefix
+    assert_eq!(code(".TestPing"), code("TestPing"));
 }

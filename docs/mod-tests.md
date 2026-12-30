@@ -5,7 +5,7 @@ bytecode, variables, references and header the plugin holds (see
 [known-differences.md](known-differences.md) for how matching works). Mods compiled by the GECK
 with xNVSE are a real-world test of the xNVSE syntax beyond the vanilla masters.
 
-**Mods tested:** 35 plugins with scripts, on 2026-12-28 with geckcmp HEAD. 5,671 of 5,713
+**Mods tested:** 35 plugins with scripts, on 2026-12-29 with geckcmp HEAD. 5,677 of 5,719
 scripts identical (99.3%).
 
 | Mod (folder) | Plugin | Identical | Main reasons for the rest |
@@ -36,7 +36,7 @@ scripts identical (99.3%).
 | Just Assorted Mods | JustAssortedMods.esp | 50 / 52 | `.` after let (1); unknown name (1) |
 | ML Utilities Checker | ML Utilities Checker.esm | 1 / 1 |  |
 | Return to Sierra Madre | return_deadmoney.esp | 1 / 1 |  |
-| Speculatores Augusti | SpeculatoresAugusti.esp | 35 / 35 |  |
+| Speculatores Augusti | SpeculatoresAugusti.esp | 41 / 41 |  |
 | Sunshine on my Shoulders | Sunshine On My Shoulders.esm | 3 / 3 |  |
 | The Living Desert - Main File | TLD_Travelers.esm | 53 / 53 |  |
 | The Mod Configuration Menu | The Mod Configuration Menu.esp | 5 / 5 |  |
@@ -67,6 +67,57 @@ What is left can't be reproduced from the plugins as they are now:
   `geckcmp extract --live` would add them.
 - **header differs:** YUP's NiptonSurvivorDeathScript02 header says its last variable is 6,
   but its highest variable is 8. The GECK never writes that; another tool saved the record.
+
+## Embedded scripts
+
+`verify --embedded` checks the scripts stored inside other records instead: terminal menu-item
+results (TERM), dialogue results (INFO), quest-stage results (QUST) and package results (PACK).
+Each has its own source text, bytecode and references, like a script record. 23 of the plugins
+have some: 17,900 of 17,956 identical (99.7%). On the Steam masters, FalloutNV.esm gives
+8,830 of 8,835.
+
+| Mod (folder) | Plugin | Identical | Main reasons for the rest |
+|---|---|---|---|
+| Agua Fria | AguaFria.esm | 5 / 5 |  |
+| Better Brotherhood | Better Brotherhood.esm | 39 / 39 |  |
+| Better Character Creation | Better Character Creation.esm | 41 / 42 | `*` in arguments (1) |
+| Cheat Terminal | FalloutNVCheatTerminal.esp | 2741 / 2750 | unknown object (7); bytecode differs (2) |
+| Christine Follower | ChristineFollower.esp | 29 / 38 | unknown object (9) |
+| DYNAVISION 3 | DYNAVISION 3.esm | 6 / 6 |  |
+| Essential DLC Enhancements Merged | DLC Enhancements.esp | 9 / 9 |  |
+| Fixed ESMs | DeadMoney.esm | 935 / 945 | bytecode differs (8); unknown object (2) |
+| Fixed ESMs | FalloutNV.esm | 8830 / 8835 | unknown object (3); `*` in arguments (2) |
+| Fixed ESMs | GunRunnersArsenal.esm | 18 / 18 |  |
+| Fixed ESMs | HonestHearts.esm | 537 / 537 |  |
+| Fixed ESMs | LonesomeRoad.esm | 241 / 242 | bytecode differs (1) |
+| Fixed ESMs | OldWorldBlues.esm | 528 / 529 | unknown object (1) |
+| Goodies | ExtraGoodies.esp | 48 / 48 |  |
+| Goodies | Goodies.esp | 310 / 324 | bytecode differs (11); unknown object (2); reads a variable its target no longer has (1) |
+| JIP Companions Command and Control | JIP Companions Command & Control.esp | 12 / 12 |  |
+| Speculatores Augusti | SpeculatoresAugusti.esp | 75 / 75 |  |
+| The Living Desert - Main File | TLD_Travelers.esm | 14 / 14 |  |
+| The Mod Configuration Menu | The Mod Configuration Menu.esp | 5 / 5 |  |
+| Unofficial Patch NVSE Plus | Unofficial Patch NVSE Plus.esp | 1 / 1 |  |
+| Vanessa | VanessaFollowerNV.esm | 541 / 541 |  |
+| YUP - Base Game and All DLC | YUP - Base Game + All DLC.esm | 2828 / 2834 | expected a command (2); `*` in arguments (1); unknown object (1); bytecode differs (1) |
+| YUPDate | YUPDate.esm | 107 / 107 |  |
+
+What is left is mostly stale, as with the script records:
+
+- **unknown object:** a name no record has now. The Cheat Terminal's sources name records that
+  have since been renamed (`aaCTPsychoRifle` is now `aaCTPsychoRilfe`) or removed
+  (`OutfitPrewarSpring2Dirty1`, `03SinkUpgradeAutoDocCosmetic`), or were edited after
+  compiling (`player.removeperk The Professional`, and the `Perk1` template, whose bytecode
+  holds a real perk). Christine Follower's `QDeanREF` and Dead Money's
+  `NVDLC01DeanPlayerChairRef` are gone too.
+- **bytecode differs:** the variable a result reads has changed since. Dead Money's
+  `NVDLC01RadioDeanQuest.iAct1b` and the others are floats now, shorts when the dialogue was
+  compiled; Goodies' terminals read quest variables at indices the quest no longer uses. The
+  Cheat Terminal's `player.additem 0100e5ee 1` was written when the plugin had one master, so
+  01 was the plugin itself; it now has ten (the DLCs and pre-order packs), its bytecode was
+  renumbered to 0A00E5EE, and its text still says 01.
+- **`*` in arguments, expected a command:** not looked into yet (`VCG01`'s quest-stage result
+  in FalloutNV.esm, and two YUP results).
 
 ## Fixed while testing
 
@@ -113,6 +164,13 @@ What is left can't be reproduced from the plugins as they are now:
 - Output-variable parameters (type 0x2D, xNVSE's `WorldToScreen`): the variable itself.
 - Typed parameters in a function header (`Begin Function {ref rActor, int iCount}`) declare
   the ones not declared yet.
+- A FormID written in hex as an object argument, any number of digits, when a record has it
+  (`player.AddItem 4240 1000`, `AddPerk 3131`). Elsewhere a bare FormID still needs 6 to 8
+  digits, so a short number stays a number.
+- A placed reference for an actor-base parameter stands for its base object
+  (`SetEssential CraigBooneREF 1` references Boone's NPC record, not the reference).
+- A `.` with no reference before it (`.evp`, a line of its own in Vanessa's dialogue): the
+  GECK writes the command alone.
 - FormIDs written in hex: bare with 6 to 8 digits (`... 0010AF14`), or quoted with any number
   of digits before a `.` or as an expression operand (`"127EAC".Disable`,
   `set rForm to "00107811"`).

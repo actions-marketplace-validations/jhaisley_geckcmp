@@ -30,6 +30,10 @@ pub trait Env {
     fn form_by_id(&self, form_id: u32) -> Option<Form>;
     /// Variables of the script attached to a quest or to a reference's base object.
     fn script_vars(&self, form_id: u32) -> Option<Vec<Var>>;
+    /// The base object of a placed reference (REFR, ACHR, ACRE); None for any other form.
+    fn base_form(&self, _form_id: u32) -> Option<u32> {
+        None
+    }
     /// Index of a named value (actor value, animation group...) for a parameter type.
     fn enum_value(&self, type_id: u32, name: &str) -> Option<u16>;
 }
@@ -75,6 +79,9 @@ impl Env for Versioned<'_> {
     }
     fn script_vars(&self, form_id: u32) -> Option<Vec<Var>> {
         self.inner.script_vars(form_id)
+    }
+    fn base_form(&self, form_id: u32) -> Option<u32> {
+        self.inner.base_form(form_id)
     }
     fn enum_value(&self, type_id: u32, name: &str) -> Option<u16> {
         self.inner.enum_value(type_id, name)
@@ -250,6 +257,19 @@ impl Env for Project<'_> {
             _ => fid_of(b"SCRI")?,
         };
         record_vars(lo.record(script)?)
+    }
+
+    fn base_form(&self, form_id: u32) -> Option<u32> {
+        let lo = self.load_order;
+        let (file, rec) = lo.record_in(form_id)?;
+        if !matches!(&rec.sig, b"REFR" | b"ACHR" | b"ACRE") {
+            return None;
+        }
+        let subs = rec.subrecords().ok()?;
+        let name = subs
+            .iter()
+            .find(|s| &s.sig == b"NAME" && s.data.len() >= 4)?;
+        Some(lo.to_target(file, u32::from_le_bytes(name.data[..4].try_into().unwrap())))
     }
 
     fn enum_value(&self, type_id: u32, name: &str) -> Option<u16> {

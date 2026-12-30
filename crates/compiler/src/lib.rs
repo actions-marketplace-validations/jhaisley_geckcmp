@@ -15,6 +15,10 @@ use env::{Env, FormKind};
 use geckcmp_tables::{Command, ParseKind};
 use lexer::{tokenize, Tok};
 
+/// The actor-base parameter type (SetEssential): a placed reference given for it
+/// stands for its base object.
+const PARAM_ACTOR_BASE: u32 = 0x19;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum VarKind {
     Int,
@@ -829,6 +833,12 @@ impl Compiler<'_> {
                 return Ok((Some(self.ref_for(obj)?), rest));
             }
         }
+        // a `.` with nothing before it (`.evp`): the GECK writes the command alone
+        if let [dot, rest @ ..] = t {
+            if dot.is_op(".") && rest.first().and_then(Tok::ident).is_some() {
+                return Ok((None, rest));
+            }
+        }
         Ok((None, t))
     }
 
@@ -1014,11 +1024,37 @@ impl Compiler<'_> {
             }
             _ => {
                 p.push(b'r');
-                let r = self.ref_for(&text)?;
+                let r = self.object_arg(&text, type_id)?;
                 push_u16(&mut p, r);
             }
         }
         Ok(p)
+    }
+
+    /// Reference index for an object parameter's argument. Besides a ref variable or a form's
+    /// EditorID, the GECK takes a FormID written in hex, any length (`player.AddItem 4240 1`,
+    /// `AddPerk 3131`), when a record has it. For an actor-base parameter (`SetEssential
+    /// CraigBooneREF 1`) a placed reference stands for its base object, and only the base is
+    /// referenced.
+    fn object_arg(&mut self, text: &str, type_id: u32) -> R<u16> {
+        if self.var(text).is_some() {
+            return self.ref_for(text);
+        }
+        let form = self.form(text).or_else(|| {
+            let hex =
+                !text.is_empty() && text.len() <= 8 && text.bytes().all(|b| b.is_ascii_hexdigit());
+            hex.then(|| u32::from_str_radix(text, 16).ok())
+                .flatten()
+                .and_then(|id| self.env.form_by_id(id))
+        });
+        let Some(f) = form else {
+            return Err(format!("unknown object {text}"));
+        };
+        let id = match type_id {
+            PARAM_ACTOR_BASE => self.env.base_form(f.form_id).unwrap_or(f.form_id),
+            _ => f.form_id,
+        };
+        self.form_ref(text, id, text.eq_ignore_ascii_case("playerref"))
     }
 
     /// Compile an expression to postfix tokens, each preceded by a space.
