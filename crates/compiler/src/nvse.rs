@@ -9,7 +9,7 @@
 
 use crate::env::FormKind;
 use crate::lexer::Tok;
-use crate::{len16, push_u16, Compiler, VarKind, NEWLINE, R};
+use crate::{len16, newline_at, push_u16, Compiler, LoopFrame, VarKind, R};
 use geckcmp_tables::{Command, ParseKind};
 
 /// Binary operators: (text, operator type, precedence, right-associative).
@@ -120,6 +120,7 @@ fn sized(arg: Vec<u8>) -> R<Vec<u8>> {
 impl Compiler<'_> {
     /// `let <expression>`: opcode 0x1539, version 1, expression length, tokens.
     pub(crate) fn let_statement(&mut self, t: &[Tok]) -> R<()> {
+        self.check_let_target(t)?;
         let cmd = self.nvse_command("let")?;
         let mut pos = 0;
         let expr = self.nv_expr(t, &mut pos, 0)?;
@@ -131,6 +132,51 @@ impl Compiler<'_> {
         push_u16(&mut p, len16(expr.len() + 2)?);
         p.extend(expr);
         self.emit(opcode(&cmd)?, &p)
+    }
+
+    /// A `let` assigns: its expression is `target := value` (or a compound assignment), and the
+    /// target is a variable, a global, a `Quest.var` / `ref.var`, or an array element.
+    fn check_let_target(&self, t: &[Tok]) -> R<()> {
+        let mut depth = 0i32;
+        let at = t.iter().position(|tok| {
+            let Tok::Op(o) = tok else { return false };
+            match o.as_str() {
+                "(" | "[" | "{" => depth += 1,
+                ")" | "]" | "}" => depth -= 1,
+                _ => {}
+            }
+            depth == 0 && matches!(o.as_str(), ":=" | "=" | "+=" | "-=" | "*=" | "/=" | "^=")
+        });
+        let Some(at) = at else {
+            return Err("let needs an assignment (`:=`)".into());
+        };
+        let target = &t[..at];
+        let name_ok = |n: &str| {
+            self.var(n).is_some() || self.form(n).is_some_and(|f| f.kind == FormKind::Global)
+        };
+        let ok = match target {
+            [Tok::Ident(n)] => name_ok(n),
+            [Tok::Ident(_), dot, Tok::Ident(_)] => dot.is_op("."),
+            // an array element: `a[i]`, `a[i][j]`, `Q.a[i]`
+            [Tok::Ident(_), rest @ ..] => {
+                let rest = match rest {
+                    [dot, Tok::Ident(_), more @ ..] if dot.is_op(".") => more,
+                    _ => rest,
+                };
+                !rest.is_empty()
+                    && rest.first().is_some_and(|x| x.is_op("["))
+                    && rest.last().is_some_and(|x| x.is_op("]"))
+            }
+            _ => false,
+        };
+        if ok {
+            return Ok(());
+        }
+        let text: Vec<&str> = target.iter().map(Tok::text).collect();
+        Err(format!(
+            "can't assign to `{}`: not a variable or array element",
+            text.join(" ")
+        ))
     }
 
     /// `while`/`foreach`: opcode, u32 jump target (patched at `loop`), version 1, expression.
@@ -155,15 +201,29 @@ impl Compiler<'_> {
         // the expression length counts its own two bytes
         push_u16(&mut p, len16(expr.len() + 2)?);
         p.extend(expr);
-        self.loops.push(self.out.code.len() + 4);
+        self.loops.push(LoopFrame {
+            field: self.out.code.len() + 4,
+            ifs: self.ifs.len(),
+            line: self.line,
+            name: head.to_string(),
+        });
         self.emit(opcode(&cmd)?, &p)
     }
 
     /// `loop`: closes the innermost while/foreach; its jump target is the offset after `loop`.
     pub(crate) fn loop_end(&mut self) -> R<()> {
         let cmd = self.nvse_command("loop")?;
+        let frame = self.loops.last().ok_or("loop without while or foreach")?;
+        // an `if` opened inside the loop must close inside it
+        if let Some(f) = self.ifs[frame.ifs.min(self.ifs.len())..]
+            .iter()
+            .rev()
+            .find(|f| !f.stray)
+        {
+            return Err(crate::mismatched(f.line));
+        }
         self.emit(opcode(&cmd)?, &[])?;
-        let field = self.loops.pop().ok_or("loop without while or foreach")?;
+        let field = self.loops.pop().map(|l| l.field).unwrap_or_default();
         let target = u32::try_from(self.out.code.len()).map_err(|e| e.to_string())?;
         self.out.code[field..field + 4].copy_from_slice(&target.to_le_bytes());
         Ok(())
@@ -199,6 +259,7 @@ impl Compiler<'_> {
             // `({} => a > 0, b > 2)`: xNVSE ends the body at the comma and drops the rest
             if open > 0 && t[open - 1].is_op("(") && t.get(*pos).is_some_and(|x| x.is_op(",")) {
                 *pos = matching_paren(t, open - 1)?;
+                c.warn("a comma ends the function's body: the rest up to `)` is ignored".into());
             }
             let cmd = c.nvse_command("SetFunctionValue")?;
             let mut p = vec![1];
@@ -212,20 +273,26 @@ impl Compiler<'_> {
     /// them): a function written out in full, one statement per line.
     fn inline_function(&mut self, inner: &[Tok]) -> R<Vec<u8>> {
         let mut lines = split_lines(inner);
-        let header = lines.remove(0);
+        let (_, header) = lines.remove(0);
         let params = &header[2..];
-        let last = lines.pop().unwrap_or_default();
+        let (last_line, last) = lines.pop().unwrap_or_default();
         if !matches!(last, [Tok::Ident(w)] if w.eq_ignore_ascii_case("end")) {
             return Err("an inline function ends with `end)`".into());
         }
-        self.lambda(params, |c| {
-            for line in lines {
+        let outer = self.line;
+        let built = self.lambda(params, |c| {
+            for (n, line) in lines {
+                // errors report the line they are on (it stays set when one returns)
+                c.line = n.unwrap_or(c.line);
                 if !line.iter().all(|x| matches!(x, Tok::Op(_))) {
                     c.statement(line)?;
                 }
             }
+            c.line = last_line.unwrap_or(c.line);
             Ok(())
-        })
+        })?;
+        self.line = outer;
+        Ok(built)
     }
 
     /// A function inside an expression: `F`, its length (u32), then a whole script of its own
@@ -339,6 +406,14 @@ impl Compiler<'_> {
 
     /// Precedence climbing over xNVSE operators; output is postfix.
     pub(crate) fn nv_expr(&mut self, t: &[Tok], pos: &mut usize, min: u8) -> R<Vec<u8>> {
+        self.nest(|c| c.nv_expr_at(t, pos, min))
+    }
+
+    fn nv_unary(&mut self, t: &[Tok], pos: &mut usize) -> R<Vec<u8>> {
+        self.nest(|c| c.nv_unary_at(t, pos))
+    }
+
+    fn nv_expr_at(&mut self, t: &[Tok], pos: &mut usize, min: u8) -> R<Vec<u8>> {
         let mut out = self.nv_unary(t, pos)?;
         while let Some((op, prec, right)) = binary(t.get(*pos)) {
             if prec < min {
@@ -352,7 +427,7 @@ impl Compiler<'_> {
         Ok(out)
     }
 
-    fn nv_unary(&mut self, t: &[Tok], pos: &mut usize) -> R<Vec<u8>> {
+    fn nv_unary_at(&mut self, t: &[Tok], pos: &mut usize) -> R<Vec<u8>> {
         if let Some(Tok::Op(o)) = t.get(*pos) {
             if let Some(u) = UNARY.iter().find(|u| u.0 == o) {
                 *pos += 1;
@@ -423,6 +498,7 @@ impl Compiler<'_> {
                 // drops what follows it up to the parenthesis
                 if t.get(*pos).is_some_and(|x| x.is_op(",")) {
                     *pos = matching_paren(t, open)?;
+                    self.warn("a comma ends the arguments: the rest up to `)` is ignored".into());
                 }
                 if !t.get(*pos).is_some_and(|x| x.is_op(")")) {
                     return Err("missing )".into());
@@ -446,7 +522,7 @@ impl Compiler<'_> {
                         .to_string();
                     *pos += 2;
                     if let Some(cmd) = self.env.command(&member).cloned() {
-                        let r = self.ref_for(name)?;
+                        let r = self.caller(name)?;
                         return self.nv_call(&cmd, r, t, pos);
                     }
                     let (r, v) = self.remote(name, &member)?;
@@ -624,6 +700,7 @@ impl Compiler<'_> {
                 *pos += 1;
             }
         }
+        crate::missing_argument(cmd, args.len())?;
         let mut out = vec![u8::try_from(args.len()).map_err(|e| e.to_string())?];
         for a in args {
             out.extend(a);
@@ -690,23 +767,24 @@ fn starts_inline_function(t: &[Tok], pos: usize) -> bool {
 }
 
 /// The lines of a statement that spans several, split at NEWLINE tokens outside parentheses
-/// (lines of a function nested further in stay together).
-fn split_lines(t: &[Tok]) -> Vec<&[Tok]> {
+/// (lines of a function nested further in stay together), each with its line number (None
+/// for the first, which starts where the statement does).
+fn split_lines(t: &[Tok]) -> Vec<(Option<usize>, &[Tok])> {
     let mut lines = Vec::new();
-    let (mut depth, mut start) = (0i32, 0);
+    let (mut depth, mut start, mut line) = (0i32, 0, None);
     for (i, tok) in t.iter().enumerate() {
-        match tok.text() {
-            "(" => depth += 1,
-            ")" => depth -= 1,
-            NEWLINE if depth == 0 => {
-                lines.push(&t[start..i]);
-                start = i + 1;
-            }
-            _ => {}
+        if tok.is_op("(") {
+            depth += 1;
+        } else if tok.is_op(")") {
+            depth -= 1;
+        } else if let Some(n) = newline_at(tok).filter(|_| depth == 0) {
+            lines.push((line, &t[start..i]));
+            start = i + 1;
+            line = Some(n);
         }
     }
-    lines.push(&t[start..]);
-    lines.retain(|l| !l.is_empty());
+    lines.push((line, &t[start..]));
+    lines.retain(|l| !l.1.is_empty());
     lines
 }
 

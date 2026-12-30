@@ -1,7 +1,7 @@
 //! Turn compiled output into a script record's subrecords, keeping what the GECK keeps.
 
 use crate::env::{subrecord_vars, Env};
-use crate::{compile, Compiled, Prior, RefEntry};
+use crate::{compile, compile_with, Compiled, Prior, RefEntry};
 use geckcmp_esp::{Record, Subrecord};
 
 fn u32le(b: &[u8], at: usize) -> u32 {
@@ -93,14 +93,18 @@ pub enum Change {
     Rewritten,
 }
 
+/// Lines (and messages) of a compile's warnings.
+pub type Warnings = Vec<(usize, String)>;
+
 /// Compile `source` into `rec`. Only rewrites the record when the result differs.
 /// `fresh` numbers variables and references from scratch, as for a never-compiled script.
+/// Returns the compile's warnings with the change.
 pub fn compile_into(
     rec: &mut Record,
     source: &str,
     env: &dyn Env,
     fresh: bool,
-) -> Result<Change, crate::Error> {
+) -> Result<(Change, Warnings), crate::Error> {
     let old = rec.subrecords().map_err(|e| crate::Error {
         line: 0,
         message: e.to_string(),
@@ -113,13 +117,13 @@ pub fn compile_into(
     let out = compile(source, env, &prior)?;
     let new = script_subrecords(&old, source, &out);
     if same_script(&old, &new) {
-        return Ok(Change::Unchanged);
+        return Ok((Change::Unchanged, out.warnings));
     }
     rec.set_subrecords(&new).map_err(|e| crate::Error {
         line: 0,
         message: e.to_string(),
     })?;
-    Ok(Change::Rewritten)
+    Ok((Change::Rewritten, out.warnings))
 }
 
 /// Equal apart from SLSD's unused bytes (uninitialized memory in GECK output), a trailing
@@ -189,14 +193,15 @@ fn result_script_only(text: &str) -> Result<(), crate::Error> {
 /// Compile embedded scripts in `rec` (terminal menu items and the like). A script with source
 /// text in `files` (by its index among the record's scripts) compiles from it, and the text
 /// replaces the stored one; with `all`, the others compile from their stored text. Returns how
-/// many were rewritten; the record is only touched when one was.
+/// many were rewritten, and the warnings of the scripts compiled from `files` (each message
+/// names its script); the record is only touched when one was rewritten.
 pub fn compile_embedded_into(
     rec: &mut Record,
     env: &dyn Env,
     fresh: bool,
     files: &std::collections::HashMap<usize, String>,
     all: bool,
-) -> Result<usize, crate::Error> {
+) -> Result<(usize, Warnings), crate::Error> {
     let err = |m: String, n: usize| crate::Error {
         line: 0,
         message: format!("embedded script {n}: {m}"),
@@ -205,6 +210,7 @@ pub fn compile_embedded_into(
     let mut new: Vec<Subrecord> = Vec::with_capacity(old.len());
     let mut at = 0;
     let mut changed = 0;
+    let mut warnings = Vec::new();
     for (n, block) in crate::embedded::blocks(&old).into_iter().enumerate() {
         new.extend_from_slice(&old[at..block.start]);
         at = block.end;
@@ -226,10 +232,20 @@ pub fn compile_embedded_into(
         } else {
             prior_of(parts)
         };
-        let out = compile(&source, env, &prior).map_err(|e| crate::Error {
+        let opts = crate::Options {
+            result_script: true,
+        };
+        let out = compile_with(&source, env, &prior, &opts).map_err(|e| crate::Error {
             line: e.line,
             message: format!("embedded script {n}: {}", e.message),
         })?;
+        if file.is_some() {
+            warnings.extend(
+                out.warnings
+                    .iter()
+                    .map(|(l, m)| (*l, format!("embedded script {n}: {m}"))),
+            );
+        }
         let built = if out.code.is_empty() {
             // nothing but comments: the GECK writes an empty header and the text, no bytecode
             // and no references
@@ -252,7 +268,7 @@ pub fn compile_embedded_into(
         rec.set_subrecords(&new)
             .map_err(|e| err(e.to_string(), 0))?;
     }
-    Ok(changed)
+    Ok((changed, warnings))
 }
 
 #[cfg(test)]

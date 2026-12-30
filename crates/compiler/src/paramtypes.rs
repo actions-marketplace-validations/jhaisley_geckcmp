@@ -17,6 +17,12 @@ const REFS: &[&[u8; 4]] = &[
     b"REFR", b"ACHR", b"ACRE", b"PMIS", b"PGRE", b"PBEA", b"PFLA", b"PCBE", b"PARW",
 ];
 
+/// Every placed record type: what a command can be called on.
+pub const PLACED: &[&[u8; 4]] = &[
+    b"REFR", b"ACHR", b"ACRE", b"PMIS", b"PGRE", b"PBEA", b"PFLA", b"PCBE", b"PARW", b"PBAR",
+    b"PHZD",
+];
+
 /// Items that can be in an inventory.
 const INVENTORY: &[&[u8; 4]] = &[
     b"ARMO", b"BOOK", b"CLOT", b"INGR", b"LIGH", b"MISC", b"WEAP", b"AMMO", b"KEYM", b"ALCH",

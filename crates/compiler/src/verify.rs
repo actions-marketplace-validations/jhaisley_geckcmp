@@ -1,7 +1,7 @@
 //! Compare geckcmp's output with the GECK's for every compiled script in a plugin.
 
 use crate::env::{subrecord_vars, Env};
-use crate::{compile, Prior, RefEntry};
+use crate::{compile_with, Prior, RefEntry};
 use geckcmp_esp::{Record, Subrecord};
 
 #[derive(Debug)]
@@ -150,7 +150,7 @@ pub fn verify_record(
         .find(|s| &s.sig == b"EDID")
         .map(|s| s.zstring())
         .unwrap_or_default();
-    verify_subs(editor_id, rec.form_id, &subs, env, to_target)
+    verify_subs(editor_id, rec.form_id, &subs, env, to_target, false)
 }
 
 /// Verify each embedded script in a record (terminal menu items, dialogue results...), named
@@ -175,6 +175,7 @@ pub fn verify_embedded(rec: &Record, env: &dyn Env, to_target: &dyn Fn(u32) -> u
                 &subs[b],
                 env,
                 to_target,
+                true,
             )
         })
         .collect()
@@ -186,6 +187,7 @@ fn verify_subs(
     subs: &[Subrecord],
     env: &dyn Env,
     to_target: &dyn Fn(u32) -> u32,
+    result_script: bool,
 ) -> Option<Report> {
     let get = |sig: &[u8; 4]| subs.iter().find(|s| &s.sig == sig).map(|s| s.data.clone());
     let source = get(b"SCTX")?;
@@ -217,7 +219,8 @@ fn verify_subs(
             outcome,
         })
     };
-    let out = match compile(&text, env, &prior) {
+    let opts = crate::Options { result_script };
+    let out = match compile_with(&text, env, &prior, &opts) {
         Ok(o) => o,
         Err(e) => return report(Outcome::CompileError(e.to_string())),
     };

@@ -1,7 +1,7 @@
 //! Synthetic tests: made-up commands, forms and opcodes, so nothing from the game is needed.
 
 use geckcmp_compiler::env::{Env, Form, FormKind, FormOrigin};
-use geckcmp_compiler::{compile, Compiled, Prior, RefEntry, Var};
+use geckcmp_compiler::{compile, compile_with, Compiled, Options, Prior, RefEntry, Var};
 use geckcmp_tables::{Command, Param, ParseKind};
 use std::collections::HashMap;
 
@@ -26,6 +26,12 @@ const T_ACTOR: u32 = 0x0100_0812;
 const T_MISC_REF: u32 = 0x0100_0813;
 /// The player's base object.
 const PLAYER_BASE: u32 = 0x7;
+/// A quest (QUST).
+const T_QUEST: u32 = 0x0100_0814;
+/// A placed object (REFR) that isn't persistent.
+const T_TEMP_REF: u32 = 0x0100_0815;
+/// A global variable (GLOB).
+const T_GLOBAL: u32 = 0x0100_0816;
 
 const OP_GIVE: u16 = 0x1200;
 const OP_PING: u16 = 0x1201;
@@ -148,7 +154,40 @@ impl Mock {
                 ParseKind::Nvse,
             ),
             // an output variable (type 0x2D), like xNVSE's WorldToScreen
-            command("TestOut", OP_OUT, vec![param(0x2D)], ParseKind::Nvse),
+            command(
+                "TestOut",
+                OP_OUT,
+                vec![Param {
+                    optional: true,
+                    ..param(0x2D)
+                }],
+                ParseKind::Nvse,
+            ),
+            // an axis (type 0x08), like GetPos
+            command(
+                "TestGetPos",
+                0x120E,
+                vec![labeled(0x08, "Axis")],
+                ParseKind::Vanilla,
+            ),
+            // a format string, its optional variables, then a required integer, like sv_Count
+            command(
+                "TestFmt",
+                0x120F,
+                vec![
+                    labeled(0x00, "format string"),
+                    Param {
+                        optional: true,
+                        ..param(0x02)
+                    },
+                    Param {
+                        optional: true,
+                        ..param(0x02)
+                    },
+                    labeled(0x01, "stringVar"),
+                ],
+                ParseKind::Nvse,
+            ),
             // two integers
             command(
                 "TestNum",
@@ -203,6 +242,13 @@ impl Mock {
         ]);
         let blocks = [
             command("GameMode", 0, vec![], ParseKind::Vanilla),
+            // a block with a required argument, like OnTriggerEnter
+            command(
+                "OnTest",
+                2,
+                vec![labeled(0x04, "ObjectRef")],
+                ParseKind::Vanilla,
+            ),
             command("Function", 0x0D, vec![], ParseKind::Vanilla),
         ];
         Mock {
@@ -226,6 +272,9 @@ impl Mock {
                 ("testnpc", T_NPC),
                 ("testactor", T_ACTOR),
                 ("testmiscref", T_MISC_REF),
+                ("testquestonly", T_QUEST),
+                ("testtempref", T_TEMP_REF),
+                ("testglobal", T_GLOBAL),
             ]
             .into_iter()
             .map(|(n, f)| (n.to_string(), f))
@@ -260,7 +309,11 @@ impl Env for Mock {
         };
         Some(Form {
             form_id,
-            kind: FormKind::Other,
+            kind: if form_id == T_GLOBAL {
+                FormKind::Global
+            } else {
+                FormKind::Other
+            },
         })
     }
 
@@ -312,8 +365,19 @@ impl Env for Mock {
             T_NPC => b"NPC_",
             T_ACTOR => b"ACHR",
             T_MISC_REF => b"REFR",
+            T_QUEST => b"QUST",
+            T_TEMP_REF => b"REFR",
+            T_GLOBAL => b"GLOB",
             _ => return None,
         })
+    }
+
+    fn form_flags(&self, form_id: u32) -> Option<u32> {
+        match form_id {
+            T_TEMP_REF => Some(0),
+            T_ACTOR | T_MISC_REF => Some(0x400),
+            _ => None,
+        }
     }
 
     fn form_origin(&self, form_id: u32) -> Option<FormOrigin> {
@@ -1011,4 +1075,275 @@ fn unknown_parameter_types_and_expression_parsing_accept_any_form() {
     code("TestPluginBase (TestMisc)");
     // a form with no known record type passes too
     code("TestSetEssential TestItem 1");
+}
+
+// Checks for new scripts: the GECK refuses these, so geckcmp does too.
+
+/// Compile a whole script (lines joined with CRLF).
+fn script_of(lines: &[&str]) -> Result<Compiled, geckcmp_compiler::Error> {
+    compile(&lines.join("\r\n"), &Mock::new(), &Prior::default())
+}
+
+/// The error compiling `lines`: (line, message).
+fn error_of(lines: &[&str]) -> (usize, String) {
+    match script_of(lines) {
+        Ok(_) => panic!("compiled: {lines:?}"),
+        Err(e) => (e.line, e.message),
+    }
+}
+
+/// The error compiling `body` in a GameMode block (it starts on line 3).
+fn body_error(body: &str) -> (usize, String) {
+    let source = format!("scn TestScript\r\nbegin GameMode\r\n{body}\r\nend\r\n");
+    match compile(&source, &Mock::new(), &Prior::default()) {
+        Ok(_) => panic!("compiled: {body}"),
+        Err(e) => (e.line, e.message),
+    }
+}
+
+#[test]
+fn begin_needs_an_end() {
+    let (line, m) = error_of(&["scn T", "begin GameMode", "TestPing"]);
+    assert_eq!(
+        (line, m.as_str()),
+        (2, "Begin without matching end starting on line 2.")
+    );
+    assert!(script_of(&["scn T", "begin GameMode", "TestPing", "end"]).is_ok());
+}
+
+#[test]
+fn commands_go_inside_a_block() {
+    let (line, m) = error_of(&["scn T", "TestPing", "begin GameMode", "end"]);
+    assert_eq!(line, 2);
+    assert_eq!(m, "All script commands must be inside a begin/end block.");
+    // declarations may stand outside one
+    assert!(script_of(&["scn T", "short x", "ref r", "begin GameMode", "end"]).is_ok());
+}
+
+#[test]
+fn result_scripts_have_no_scn_or_blocks() {
+    let opts = Options {
+        result_script: true,
+    };
+    let out = compile_with(
+        "TestPing\r\nTestGive TestItem 1",
+        &Mock::new(),
+        &Prior::default(),
+        &opts,
+    );
+    assert!(out.is_ok(), "{:?}", out.err());
+    // as a script record, the same text is refused
+    assert!(script_of(&["TestPing"]).is_err());
+}
+
+#[test]
+fn blocks_do_not_nest() {
+    let (line, m) = error_of(&["scn T", "begin GameMode", "begin GameMode", "end", "end"]);
+    assert_eq!(
+        (line, m.as_str()),
+        (3, "Nested begin/end blocks are not allowed.")
+    );
+}
+
+#[test]
+fn an_if_closes_in_its_block() {
+    let (line, m) = body_error("if 1\r\nTestPing");
+    assert_eq!(line, 5, "{m}");
+    assert_eq!(m, "Mismatched if/else/endif block starting on line 3.");
+    assert!(!code("if 1\r\nTestPing\r\nendif").is_empty());
+    // the GECK compiles a stray endif, and an else or elseif after an else
+    assert!(!code("TestPing\r\nendif").is_empty());
+    assert!(!code("if 1\r\nelse\r\nelseif 2\r\nelse\r\nendif").is_empty());
+}
+
+#[test]
+fn loops_close_after_their_ifs() {
+    let (line, m) = body_error("while 1\r\nif 1\r\nloop\r\nendif");
+    assert_eq!(
+        (line, m.as_str()),
+        (5, "Mismatched if/else/endif block starting on line 4.")
+    );
+    let (line, m) = body_error("while 1\r\nTestPing");
+    assert_eq!(line, 5, "{m}");
+    assert_eq!(m, "while without matching loop starting on line 3.");
+    assert!(!code("while 1\r\nif 1\r\nendif\r\nloop").is_empty());
+}
+
+#[test]
+fn scripts_start_with_one_scn() {
+    let needs = "You need to start scripts with \"scriptname ScriptName\".";
+    assert_eq!(error_of(&["short x", "scn T"]), (1, needs.to_string()));
+    assert_eq!(error_of(&["; just a comment"]), (1, needs.to_string()));
+    let (line, m) = error_of(&["scn T", "scn U"]);
+    assert_eq!(line, 2);
+    assert!(m.contains("only one"), "{m}");
+}
+
+#[test]
+fn required_arguments_are_counted_past_format_variables() {
+    // the format string has no variables, so the second argument is the required one
+    assert!(!code("TestFmt \"abc\" 5").is_empty());
+    let (_, m) = body_error("TestFmt \"abc\"");
+    assert_eq!(m, "missing parameter stringVar of TestFmt");
+}
+
+#[test]
+fn required_arguments_are_given() {
+    let (line, m) = body_error("TestGive TestItem");
+    assert_eq!(line, 3);
+    assert_eq!(m, "missing parameter 2 of TestGive");
+    // inside an expression too
+    let (_, m) = body_error("if TestNum 1 == 0\r\nendif");
+    assert_eq!(m, "missing parameter 2 of TestNum");
+    // and a block's
+    let (line, m) = error_of(&["scn T", "begin OnTest", "end"]);
+    assert_eq!(
+        (line, m.as_str()),
+        (2, "missing parameter ObjectRef of OnTest")
+    );
+    assert!(script_of(&["scn T", "begin OnTest TestMiscRef", "end"]).is_ok());
+    assert!(!code("TestGive TestItem 1").is_empty());
+}
+
+#[test]
+fn quests_and_numbers_are_not_references() {
+    let (_, m) = body_error("TestQuestOnly.TestPing");
+    assert_eq!(m, "Syntax error. Functions may not be called on quests.");
+    let (_, m) = body_error("short x\r\nx.TestPing");
+    assert!(m.starts_with("Invalid reference 'x'"), "{m}");
+    let (_, m) = body_error("float f\r\nTestOdd f");
+    assert!(m.starts_with("Invalid reference 'f'"), "{m}");
+    assert!(!code("ref r\r\nr.TestPing\r\nTestOdd r\r\nTestMiscRef.TestPing").is_empty());
+}
+
+#[test]
+fn references_in_scripts_are_persistent() {
+    let (_, m) = body_error("TestTempRef.TestPing");
+    assert_eq!(
+        m,
+        "Non-persistent reference 'TestTempRef' cannot be used in a script."
+    );
+    let (_, m) = body_error("TestOdd TestTempRef");
+    assert!(m.starts_with("Non-persistent"), "{m}");
+    // a result script may name one, as a shipped one does
+    let opts = Options {
+        result_script: true,
+    };
+    assert!(compile_with(
+        "TestTempRef.TestPing",
+        &Mock::new(),
+        &Prior::default(),
+        &opts
+    )
+    .is_ok());
+}
+
+#[test]
+fn axis_is_x_y_or_z() {
+    assert!(!code("TestGetPos z").is_empty());
+    let (_, m) = body_error("TestGetPos Zed");
+    assert_eq!(m, "Axis (X,Y,Z) required for parameter Axis.");
+}
+
+#[test]
+fn message_time_is_an_integer() {
+    assert!(!code("ShowMessage TestMsg 2").is_empty());
+    let (_, m) = body_error("ShowMessage TestMsg 2.5");
+    assert_eq!(m, "Message time must be an integer.");
+}
+
+#[test]
+fn a_number_parameter_takes_a_global_not_another_form() {
+    assert!(!code("TestNum TestGlobal 1").is_empty());
+    let (_, m) = body_error("TestNum TestMisc 1");
+    assert!(m.starts_with("TestMisc is not a number or a global"), "{m}");
+}
+
+#[test]
+fn let_assigns_to_a_variable() {
+    assert!(!code("int x\r\nlet x := 5\r\nlet x += 1\r\nx = 2").is_empty());
+    assert!(!code("array_var a\r\nlet a[0] := 1\r\nlet TestQuest.iKey := 2").is_empty());
+    let (_, m) = body_error("int x\r\nlet x == 5");
+    assert_eq!(m, "let needs an assignment (`:=`)");
+    let (_, m) = body_error("int x\r\nlet 5 := x");
+    assert!(m.starts_with("can't assign to `5`"), "{m}");
+}
+
+#[test]
+fn unterminated_string_is_an_error() {
+    let (line, m) = body_error("TestLookup \"abc");
+    assert_eq!((line, m.as_str()), (3, "Syntax Error. Mismatched quotes."));
+}
+
+#[test]
+fn quoted_parenthesis_is_text() {
+    let c = code("TestLookup \"(\"\r\nTestPing");
+    assert!(has(&c, &[1, 0, b'(']), "{c:02x?}");
+}
+
+#[test]
+fn deep_nesting_is_an_error_not_a_crash() {
+    let deep = format!(
+        "short x\r\nset x to {}1{}",
+        "(".repeat(20_000),
+        ")".repeat(20_000)
+    );
+    let (_, m) = body_error(&deep);
+    assert_eq!(m, "expression nested too deeply");
+    let (_, m) = body_error(&format!("short x\r\nset x to {}1", "-".repeat(30_000)));
+    assert_eq!(m, "expression nested too deeply");
+    let (_, m) = body_error(&format!(
+        "int x\r\nlet x := {}1{}",
+        "(".repeat(20_000),
+        ")".repeat(20_000)
+    ));
+    assert_eq!(m, "expression nested too deeply");
+    let fifty = format!("short x\r\nset x to {}1{}", "(".repeat(50), ")".repeat(50));
+    assert!(!code(&fifty).is_empty());
+}
+
+#[test]
+fn errors_in_an_inline_function_name_their_line() {
+    // line 3 short, 4 TestRun, 5 TestPing, 6 the bad line
+    let (line, m) =
+        body_error("short x\r\nTestRun (begin function {}\r\nTestPing\r\nNoSuchCommand\r\nend)");
+    assert_eq!(line, 6, "{m}");
+    // the lines after it are numbered as before
+    let (line, _) = body_error("TestRun (begin function {}\r\nTestPing\r\nend)\r\nNoSuchCommand");
+    assert_eq!(line, 6);
+}
+
+#[test]
+fn player_by_formid() {
+    let out = build("TestOdd 14", &Prior::default());
+    assert_eq!(out.refs, vec![RefEntry::Form(PLAYER)]);
+    assert!(!out.warnings.is_empty());
+}
+
+#[test]
+fn a_variable_keeps_its_type() {
+    let (_, m) = body_error("short x\r\nfloat x");
+    assert!(m.contains("already declared"), "{m}");
+    // the same type again is what the GECK accepts
+    assert!(!code("short x\r\nint x\r\nshort x").is_empty());
+}
+
+#[test]
+fn leniencies_warn() {
+    let warns = |body: &str| build(body, &Prior::default()).warnings;
+    assert!(warns("TestGive TestItem 1\r\nref r\r\nr.TestPing").is_empty());
+    for body in [
+        "TestGive TestItem 1 * 2",
+        "short x\r\nset x to x 2",
+        ".TestPing",
+        "short x\r\nTestRun ({} => x > 0, x > 2)",
+        "TestOdd 4240",
+    ] {
+        let w = warns(body);
+        assert_eq!(w.len(), 1, "{body}: {w:?}");
+        assert_eq!(w[0].0, if body.contains("\r\n") { 4 } else { 3 }, "{body}");
+    }
+    let src = "scn T\r\nbegin GameMode Extra\r\nend";
+    let out = compile(src, &Mock::new(), &Prior::default()).unwrap();
+    assert_eq!(out.warnings.len(), 1, "{:?}", out.warnings);
 }

@@ -123,6 +123,19 @@ pub struct Compiled {
     pub last_index: u32,
     /// How many references kept from the prior list are no longer used by the code.
     pub unused_refs: usize,
+    /// Things the GECK accepts but that are almost certainly mistakes in new source (an operand
+    /// with no operator before it, a `*` that ends a command's arguments...): (line, message).
+    /// They compile as the GECK compiles them; a caller compiling a source file shows them.
+    pub warnings: Vec<(usize, String)>,
+}
+
+/// What kind of script is compiled.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Options {
+    /// A result script (a dialogue line's, a quest stage's, a terminal menu item's): statements
+    /// only, with no `scn` line and no Begin block. Otherwise a script record, which must start
+    /// with `scn` and keep every command inside a Begin block.
+    pub result_script: bool,
 }
 
 #[derive(Debug)]
@@ -146,7 +159,28 @@ struct IfFrame {
     jump_at: usize,
     /// Statement number of the branch statement.
     stmt: usize,
+    /// Line of the `if` that opened the block (for error messages).
+    line: usize,
+    /// Opened by an `else` or `elseif` with no `if` open, which the GECK compiles: it is not
+    /// checked for a matching `endif`.
+    stray: bool,
 }
+
+/// An open while/foreach loop.
+struct LoopFrame {
+    /// Offset of the jump field to patch at `loop`.
+    field: usize,
+    /// How many `if` blocks were open when the loop started.
+    ifs: usize,
+    line: usize,
+    /// `while` or `foreach`, as written.
+    name: String,
+}
+
+/// How deeply expressions may nest (parentheses, unary operators, functions inside
+/// expressions). Far deeper than any real script; it keeps the compiler off the end of its
+/// stack.
+const MAX_DEPTH: usize = 256;
 
 struct Compiler<'a> {
     env: &'a dyn Env,
@@ -154,11 +188,11 @@ struct Compiler<'a> {
     prior: &'a Prior,
     next_index: u32,
     stmts: usize,
-    /// Open Begin blocks: (offset of the block length field, offset just after Begin).
-    blocks: Vec<(usize, usize)>,
+    /// Open Begin blocks: (offset of the block length field, offset just after Begin, line).
+    blocks: Vec<(usize, usize, usize)>,
     ifs: Vec<IfFrame>,
-    /// Open while/foreach loops: offset of the jump field to patch at `loop`.
-    loops: Vec<usize>,
+    /// Open while/foreach loops.
+    loops: Vec<LoopFrame>,
     /// Reference entries the code actually uses.
     used: std::collections::HashSet<RefEntry>,
     /// Which copy (0-based) a spelling takes when its form is in the list more than once.
@@ -171,6 +205,15 @@ struct Compiler<'a> {
     scoped: Vec<Var>,
     /// For each open block, whether it is a `_` block (xNVSE's compiler override).
     overrides: Vec<bool>,
+    opts: Options,
+    /// The line being compiled (within a statement that spans several, the current one).
+    line: usize,
+    /// Has the script's `scn` line been seen?
+    named: bool,
+    /// Has any statement been compiled yet?
+    started: bool,
+    /// How deeply the expression being compiled nests.
+    depth: usize,
 }
 
 use std::collections::HashMap;
@@ -183,11 +226,21 @@ use std::collections::HashMap;
 /// reproduces the record's existing code (`prior.code`) is taken: those are the labels the
 /// GECK had in memory when it last compiled the record. Without one, a fixed rule is used.
 pub fn compile(source: &str, env: &dyn Env, prior: &Prior) -> Result<Compiled, Error> {
+    compile_with(source, env, prior, &Options::default())
+}
+
+/// `compile`, for a script of the kind `opts` describes.
+pub fn compile_with(
+    source: &str,
+    env: &dyn Env,
+    prior: &Prior,
+    opts: &Options,
+) -> Result<Compiled, Error> {
     // some tools store the source with a terminator; the text ends there
     let source = source.split('\0').next().unwrap_or_default();
     let env = &env::Versioned::new(env, &prior.code);
     let none = HashMap::new();
-    let (first, spellings) = compile_once(source, env, prior, &none)?;
+    let (first, spellings) = compile_once(source, env, prior, &none, opts)?;
     if prior.code.is_empty() || first.code == prior.code || spellings.is_empty() {
         return Ok(first);
     }
@@ -202,7 +255,7 @@ pub fn compile(source: &str, env: &dyn Env, prior: &Prior) -> Result<Compiled, E
             choice.insert(name.clone(), rest % copies);
             rest /= copies;
         }
-        let Ok((out, _)) = compile_once(source, env, prior, &choice) else {
+        let Ok((out, _)) = compile_once(source, env, prior, &choice, opts) else {
             continue;
         };
         if out.code == prior.code {
@@ -221,6 +274,7 @@ fn compile_once(
     env: &dyn Env,
     prior: &Prior,
     choice: &HashMap<String, usize>,
+    opts: &Options,
 ) -> Result<(Compiled, Vec<(String, usize)>), Error> {
     let mut c = Compiler {
         env,
@@ -247,6 +301,11 @@ fn compile_once(
         lambda_depth: 0,
         scoped: Vec::new(),
         overrides: Vec::new(),
+        opts: *opts,
+        line: 0,
+        named: false,
+        started: false,
+        depth: 0,
     };
     // a statement with an unclosed `(` goes on over the next lines (an inline
     // `(begin function {} ... end)`); the lines are kept apart by NEWLINE tokens
@@ -255,7 +314,7 @@ fn compile_once(
     for (n, line) in source.lines().enumerate() {
         let toks = tokenize(line).map_err(|m| Error {
             line: n + 1,
-            message: m,
+            message: escape(&m),
         })?;
         if pending.is_empty() {
             if toks.iter().all(|t| matches!(t, Tok::Op(_))) {
@@ -263,16 +322,18 @@ fn compile_once(
             }
             first_line = n + 1;
         } else {
-            pending.push(Tok::Op(NEWLINE.into()));
+            pending.push(newline_tok(n + 1));
         }
         pending.extend(toks);
         if paren_depth(&pending) > 0 {
             continue;
         }
         let toks = std::mem::take(&mut pending);
+        c.line = first_line;
+        c.depth = 0;
         c.statement(&toks).map_err(|m| Error {
-            line: first_line,
-            message: m,
+            line: c.line,
+            message: escape(&m),
         })?;
     }
     if !pending.is_empty() {
@@ -281,6 +342,10 @@ fn compile_once(
             message: "missing )".into(),
         });
     }
+    c.finish().map_err(|(line, m)| Error {
+        line,
+        message: escape(&m),
+    })?;
     c.out.last_index = c
         .out
         .vars
@@ -293,18 +358,50 @@ fn compile_once(
     Ok((c.out, c.spellings))
 }
 
-/// Separates the lines of a statement that spans several (inside an inline function).
-pub(crate) const NEWLINE: &str = "\n";
+/// Separates the lines of a statement that spans several (inside an inline function): an
+/// operator token of a newline and the number of the line that follows it.
+pub(crate) const NEWLINE: char = '\n';
 
-/// How many `(` are still open at the end of `t`.
+fn newline_tok(line: usize) -> Tok {
+    Tok::Op(format!("{NEWLINE}{line}"))
+}
+
+/// The line a NEWLINE token starts, if `t` is one.
+pub(crate) fn newline_at(t: &Tok) -> Option<usize> {
+    match t {
+        Tok::Op(o) => o.strip_prefix(NEWLINE)?.parse().ok(),
+        _ => None,
+    }
+}
+
+/// How many `(` are still open at the end of `t` (a quoted `"("` is text, not a parenthesis).
 fn paren_depth(t: &[Tok]) -> i32 {
     t.iter()
-        .map(|x| match x.text() {
-            "(" => 1,
-            ")" => -1,
+        .map(|x| match x {
+            Tok::Op(o) if o == "(" => 1,
+            Tok::Op(o) if o == ")" => -1,
             _ => 0,
         })
         .sum()
+}
+
+/// A message with control characters (a newline in a string) written as escapes, so it
+/// stays on one line. A line break between the lines of a statement (a NEWLINE token, which
+/// carries the next line's number) reads "end of line".
+fn escape(m: &str) -> String {
+    let mut out = String::new();
+    let mut chars = m.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == NEWLINE && chars.peek().is_some_and(char::is_ascii_digit) {
+            while chars.next_if(char::is_ascii_digit).is_some() {}
+            out.push_str("end of line");
+        } else if c.is_control() {
+            out.extend(c.escape_default());
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 fn push_u16(b: &mut Vec<u8>, v: u16) {
@@ -379,6 +476,11 @@ impl Compiler<'_> {
                 self.scoped.push(var);
                 return Ok(());
             }
+            if v.kind != kind && self.lambda_depth == 0 {
+                return Err(format!(
+                    "variable {name} is already declared with another type"
+                ));
+            }
             // the GECK accepts a repeated declaration: it writes the variable again, same index
             self.out.vars.push(Var {
                 name: name.to_string(),
@@ -443,6 +545,7 @@ impl Compiler<'_> {
     /// the copy comes from `choice` (see `compile`), else from the default rule: the first copy,
     /// or the last when `last` (bare forms in expressions, and `PlayerREF`).
     fn form_ref(&mut self, name: &str, form_id: u32, last: bool) -> R<u16> {
+        self.check_persistent(name, form_id)?;
         let entry = RefEntry::Form(form_id);
         let copies: Vec<usize> = (0..self.out.refs.len())
             .filter(|&i| self.out.refs[i] == entry)
@@ -463,6 +566,43 @@ impl Compiler<'_> {
         len16(pick + 1)
     }
 
+    /// Reference index for the reference a command is called on (`name.Cmd`). A quest or a
+    /// number variable is refused, as in the GECK. Other forms pass: the GECK takes a base
+    /// object here (`Lucky38Faction.GetFactionRelation Player` in VMQHouseLockdownSCRIPT).
+    fn caller(&mut self, name: &str) -> R<u16> {
+        if let Some(v) = self.var(name) {
+            if v.kind != VarKind::Ref {
+                return Err(invalid_ref(name));
+            }
+        } else if let Some(f) = self.form(name) {
+            if self.env.form_sig(f.form_id) == Some(*b"QUST") {
+                return Err("Syntax error. Functions may not be called on quests.".into());
+            }
+        }
+        self.ref_for(name)
+    }
+
+    /// The GECK refuses a placed reference that isn't persistent: the game may unload it.
+    /// Only checked in script records, and for a reference named by its EditorID: a shipped
+    /// dialogue result script names a reference that isn't persistent now (DeadMoney's
+    /// NVDLC01EnemyTest, `VillaHarvester01Ref`), and a GECK-compiled mod script calls a
+    /// command on one written as a quoted FormID (`"171B39".AddItemAlt` in AguaFria).
+    fn check_persistent(&self, name: &str, form_id: u32) -> R<()> {
+        if self.opts.result_script || self.env.form(name).is_none_or(|f| f.form_id != form_id) {
+            return Ok(());
+        }
+        let placed = self
+            .env
+            .form_sig(form_id)
+            .is_some_and(|s| paramtypes::PLACED.contains(&&s));
+        match self.env.form_flags(form_id) {
+            Some(flags) if placed && flags & env::FLAG_PERSISTENT == 0 => Err(format!(
+                "Non-persistent reference '{name}' cannot be used in a script."
+            )),
+            _ => Ok(()),
+        }
+    }
+
     /// Reference index for a name used as an object: a ref variable or a form.
     fn ref_for(&mut self, name: &str) -> R<u16> {
         if let Some(v) = self.var(name) {
@@ -481,6 +621,7 @@ impl Compiler<'_> {
         let quoted = self.quoted_form_ids(t);
         let t = quoted.as_deref().unwrap_or(t);
         let head = t[0].text().to_ascii_lowercase();
+        self.check_place(&head, t)?;
         match head.as_str() {
             "scn" | "scriptname" => self.emit(0x1D, &[]),
             w if VarKind::from_keyword(w).is_some() => match t.get(2) {
@@ -502,21 +643,29 @@ impl Compiler<'_> {
             "continue" | "break" => self.loop_jump(&head, &t[1..]),
             "begin" => self.begin(&t[1..]),
             "end" => {
+                if let Some(f) = self.ifs.iter().rev().find(|f| !f.stray) {
+                    return Err(mismatched(f.line));
+                }
+                if let Some(l) = self.loops.last() {
+                    return Err(unclosed_loop(l));
+                }
                 if self.overrides.pop() == Some(true) {
                     // @PopExecutionContext
                     self.emit(0x154E, &[])?;
                 }
                 self.emit(0x11, &[])?;
-                let (field, start) = self.blocks.pop().ok_or("End without Begin")?;
+                let (field, start, _) = self.blocks.pop().ok_or("End without Begin")?;
                 let len = u32::try_from(self.out.code.len() - start).map_err(|e| e.to_string())?;
                 self.out.code[field..field + 4].copy_from_slice(&len.to_le_bytes());
                 Ok(())
             }
             "set" => self.set(&t[1..]),
             "if" | "elseif" => {
-                if head == "elseif" {
-                    self.close_branch()?;
-                }
+                let opened = if head == "elseif" {
+                    self.close_branch()?
+                } else {
+                    Some(self.line)
+                };
                 let expr = self.expression(&t[1..])?;
                 let mut p = vec![0, 0];
                 push_u16(&mut p, len16(expr.len())?);
@@ -526,16 +675,20 @@ impl Compiler<'_> {
                 self.ifs.push(IfFrame {
                     jump_at,
                     stmt: self.stmts - 1,
+                    line: opened.unwrap_or(self.line),
+                    stray: opened.is_none(),
                 });
                 Ok(())
             }
             "else" => {
-                self.close_branch()?;
+                let opened = self.close_branch()?;
                 let jump_at = self.out.code.len() + 4;
                 self.emit(0x17, &[0, 0])?;
                 self.ifs.push(IfFrame {
                     jump_at,
                     stmt: self.stmts - 1,
+                    line: opened.unwrap_or(self.line),
+                    stray: opened.is_none(),
                 });
                 Ok(())
             }
@@ -647,7 +800,8 @@ impl Compiler<'_> {
         }
         let mut depth = 0i32;
         for (i, tok) in t.iter().enumerate() {
-            match tok.text() {
+            let Tok::Op(op) = tok else { continue };
+            match op.as_str() {
                 "(" | "[" | "{" => depth += 1,
                 ")" | "]" | "}" => depth -= 1,
                 "=" | ":=" | "+=" | "-=" | "*=" | "/=" if depth == 0 && i > 0 => {
@@ -663,14 +817,63 @@ impl Compiler<'_> {
         None
     }
 
-    /// Patch the jump count of the innermost open if/elseif/else branch.
-    fn close_branch(&mut self) -> R<()> {
+    /// Patch the jump count of the innermost open if/elseif/else branch. Returns the line of
+    /// the `if` that opened it, None when nothing was open.
+    fn close_branch(&mut self) -> R<Option<usize>> {
         // the GECK compiles unbalanced branches: with nothing open there is nothing to patch
         let Some(f) = self.ifs.pop() else {
-            return Ok(());
+            return Ok(None);
         };
         let jump = len16(self.stmts - f.stmt - 1)?;
         self.out.code[f.jump_at..f.jump_at + 2].copy_from_slice(&jump.to_le_bytes());
+        Ok((!f.stray).then_some(f.line))
+    }
+
+    /// Is a statement starting with `head` allowed where it is? A script record starts with
+    /// `scn`, has only one, and keeps its commands inside Begin blocks. (An `else` or
+    /// `elseif` after an `else` compiles: shipped scripts have both.)
+    fn check_place(&mut self, head: &str, t: &[Tok]) -> R<()> {
+        let first = !self.started;
+        self.started = true;
+        if self.opts.result_script || self.lambda_depth > 0 {
+            return Ok(());
+        }
+        if matches!(head, "scn" | "scriptname") {
+            if self.named {
+                return Err("a script has only one \"scriptname\" line".into());
+            }
+            self.named = true;
+            return Ok(());
+        }
+        if first || !self.named {
+            return Err(NEEDS_SCN.into());
+        }
+        // a declaration may stand outside a block; one with a value (`ref r = this`) is a `let`
+        let declaration = VarKind::from_keyword(head).is_some()
+            && !t.get(2).is_some_and(|op| ["=", ":="].contains(&op.text()));
+        if self.blocks.is_empty() && !declaration && !matches!(head, "begin" | "end") {
+            return Err("All script commands must be inside a begin/end block.".into());
+        }
+        Ok(())
+    }
+
+    /// At the end of the source: everything opened is closed.
+    fn finish(&self) -> Result<(), (usize, String)> {
+        if !self.opts.result_script && !self.named {
+            return Err((1, NEEDS_SCN.into()));
+        }
+        if let Some(&(_, _, line)) = self.blocks.last() {
+            return Err((
+                line,
+                format!("Begin without matching end starting on line {line}."),
+            ));
+        }
+        if let Some(f) = self.ifs.iter().rev().find(|f| !f.stray) {
+            return Err((f.line, mismatched(f.line)));
+        }
+        if let Some(l) = self.loops.last() {
+            return Err((l.line, unclosed_loop(l)));
+        }
         Ok(())
     }
 
@@ -684,6 +887,9 @@ impl Compiler<'_> {
             Some(rest) if !rest.is_empty() => (rest, true),
             _ => (name, false),
         };
+        if !self.blocks.is_empty() {
+            return Err("Nested begin/end blocks are not allowed.".into());
+        }
         let block = self
             .env
             .block(name)
@@ -698,6 +904,15 @@ impl Compiler<'_> {
         if block.name.eq_ignore_ascii_case("Function") {
             p.extend(self.function_params(&t[1..])?);
         } else {
+            // the GECK drops arguments to a block that takes none
+            // (`BEGIN ScriptEffectStart EnchARCHIMEDESEffect` in VHeliosARCHIMEDESEffectScript)
+            if block.params.is_empty() && t.len() > 1 {
+                self.warn(format!(
+                    "Begin {} takes no arguments: {} is ignored",
+                    block.name,
+                    t[1].text()
+                ));
+            }
             if overrides && !block.params.is_empty() {
                 // a `_` block's own arguments are xNVSE expressions, marked FEFF
                 let mut pos = 1;
@@ -710,7 +925,7 @@ impl Compiler<'_> {
         // statement header (4 bytes) + event code (2) = where the length field starts
         let field = self.out.code.len() + 4 + 2;
         self.emit(0x10, &p)?;
-        self.blocks.push((field, self.out.code.len()));
+        self.blocks.push((field, self.out.code.len(), self.line));
         self.overrides.push(overrides);
         if overrides {
             // @PushExecutionContext
@@ -760,6 +975,7 @@ impl Compiler<'_> {
         let form = self
             .form(obj)
             .ok_or_else(|| format!("unknown object {obj}"))?;
+        self.check_persistent(obj, form.form_id)?;
         let vars = self
             .env
             .script_vars(form.form_id)
@@ -777,6 +993,7 @@ impl Compiler<'_> {
         let form = self
             .form(obj)
             .ok_or_else(|| format!("unknown object {obj}"))?;
+        self.check_persistent(obj, form.form_id)?;
         let vars = self
             .env
             .script_vars(form.form_id)
@@ -848,12 +1065,16 @@ impl Compiler<'_> {
     fn ref_prefix<'t>(&mut self, t: &'t [Tok]) -> R<(Option<u16>, &'t [Tok])> {
         if let [Tok::Ident(obj), dot, rest @ ..] = t {
             if dot.is_op(".") {
-                return Ok((Some(self.ref_for(obj)?), rest));
+                return Ok((Some(self.caller(obj)?), rest));
             }
         }
         // a `.` with nothing before it (`.evp`): the GECK writes the command alone
         if let [dot, rest @ ..] = t {
             if dot.is_op(".") && rest.first().and_then(Tok::ident).is_some() {
+                self.warn(format!(
+                    "`.{}` has no reference before the `.`",
+                    rest[0].text()
+                ));
                 return Ok((None, rest));
             }
         }
@@ -882,7 +1103,13 @@ impl Compiler<'_> {
             // expression (`getfurnituremarkerid == 26`)
             return Ok(Vec::new());
         }
-        let mut args = split_args(t)?;
+        let (mut args, star) = split_args(t)?;
+        if star {
+            self.warn(format!(
+                "`*` ends the arguments of {}: the rest of the line is ignored",
+                cmd.name
+            ));
+        }
         if cmd.parse == ParseKind::Nvse {
             // xNVSE format strings: %r becomes a newline and %q a quote when compiled
             for a in &mut args {
@@ -922,6 +1149,8 @@ impl Compiler<'_> {
                 });
             p.extend(self.argument(param.type_id, arg, slot)?);
         }
+        // after the arguments given, so a misspelled name is reported as that
+        missing_argument(cmd, args.len())?;
         Ok(p)
     }
 
@@ -942,6 +1171,9 @@ impl Compiler<'_> {
         let (vars, number) = match rest.last() {
             Some(last) if matches!(last.as_slice(), [Tok::Num(_)] | [Tok::Op(_), Tok::Num(_)]) => {
                 let text: String = last.iter().map(Tok::text).collect();
+                if text.contains('.') {
+                    return Err("Message time must be an integer.".into());
+                }
                 let n = text.parse::<f64>().map_err(|e| e.to_string())? as u32;
                 (&rest[..rest.len() - 1], n)
             }
@@ -999,12 +1231,16 @@ impl Compiler<'_> {
                 push_u16(&mut p, len16(text.len())?);
                 p.extend(text.bytes());
             }
-            0x08 => p.push(
-                text.bytes()
-                    .next()
-                    .ok_or("empty axis")?
-                    .to_ascii_uppercase(),
-            ),
+            0x08 => {
+                if !matches!(text.to_ascii_lowercase().as_str(), "x" | "y" | "z") {
+                    let label = slot
+                        .map(|s| s.label.trim())
+                        .filter(|l| !l.is_empty())
+                        .unwrap_or("Axis");
+                    return Err(format!("Axis (X,Y,Z) required for parameter {label}."));
+                }
+                p.push(text.as_bytes()[0].to_ascii_uppercase());
+            }
             0x05 | 0x0A | 0x12 | 0x29 | 0x37 => {
                 let v = self.env.enum_value(type_id, &text).ok_or_else(|| {
                     format!("unknown value {text} for parameter type {type_id:#x}")
@@ -1032,6 +1268,13 @@ impl Compiler<'_> {
                     }
                 } else if let Some(f) = self.form(&text) {
                     // a global variable as a number
+                    if f.kind != FormKind::Global && self.env.form_sig(f.form_id).is_some() {
+                        return Err(format!(
+                            "{text} is not a number or a global variable{}",
+                            slot.map(|s| format!(" (parameter {} of {})", s.index, s.cmd))
+                                .unwrap_or_default()
+                        ));
+                    }
                     let r = self.reference(RefEntry::Form(f.form_id))?;
                     p.push(if f.kind == FormKind::Global {
                         b'G'
@@ -1070,16 +1313,38 @@ impl Compiler<'_> {
     /// referenced. With `slot`, a form of a type the parameter doesn't take is an error, as in
     /// the GECK; a ref variable's form is only known in game and is never checked.
     fn object_arg(&mut self, text: &str, type_id: u32, slot: Option<ArgSlot>) -> R<u16> {
-        if self.var(text).is_some() {
+        if let Some(v) = self.var(text) {
+            if v.kind != VarKind::Ref {
+                return Err(invalid_ref(text));
+            }
             return self.ref_for(text);
         }
-        let form = self.form(text).or_else(|| {
-            let hex =
-                !text.is_empty() && text.len() <= 8 && text.bytes().all(|b| b.is_ascii_hexdigit());
-            hex.then(|| u32::from_str_radix(text, 16).ok())
-                .flatten()
-                .and_then(|id| self.env.form_by_id(id))
-        });
+        let form = match self.form(text) {
+            Some(f) => Some(f),
+            None => {
+                let hex = !text.is_empty()
+                    && text.len() <= 8
+                    && text.bytes().all(|b| b.is_ascii_hexdigit());
+                let f = hex
+                    .then(|| u32::from_str_radix(text, 16).ok())
+                    .flatten()
+                    .and_then(|id| match id {
+                        // the player is hardcoded in the game, not a record (`moveto 14`)
+                        env::PLAYER_REF => Some(env::Form {
+                            form_id: id,
+                            kind: FormKind::Other,
+                        }),
+                        _ => self.env.form_by_id(id),
+                    });
+                if let Some(f) = f {
+                    self.warn(format!(
+                        "{text} is read as the FormID {:08X}, not a name",
+                        f.form_id
+                    ));
+                }
+                f
+            }
+        };
         let Some(f) = form else {
             return Err(format!("unknown object {text}"));
         };
@@ -1160,13 +1425,41 @@ impl Compiler<'_> {
         Ok(out)
     }
 
-    /// Precedence climbing; binary operators are written after both operands.
+    /// Note something the GECK accepts that is likely a mistake, at the current line.
+    pub(crate) fn warn(&mut self, message: String) {
+        let w = (self.line, escape(&message));
+        if !self.out.warnings.contains(&w) {
+            self.out.warnings.push(w);
+        }
+    }
+
+    /// One level deeper into an expression; an error past MAX_DEPTH.
+    fn nest<T>(&mut self, f: impl FnOnce(&mut Self) -> R<T>) -> R<T> {
+        if self.depth >= MAX_DEPTH {
+            return Err("expression nested too deeply".into());
+        }
+        self.depth += 1;
+        let r = f(self);
+        self.depth -= 1;
+        r
+    }
+
     fn expr_bp(&mut self, t: &[Tok], pos: &mut usize, min: u8, out: &mut Vec<u8>) -> R<()> {
+        self.nest(|c| c.expr_bp_at(t, pos, min, out))
+    }
+
+    fn operand(&mut self, t: &[Tok], pos: &mut usize, out: &mut Vec<u8>) -> R<()> {
+        self.nest(|c| c.operand_at(t, pos, out))
+    }
+
+    /// Precedence climbing; binary operators are written after both operands.
+    fn expr_bp_at(&mut self, t: &[Tok], pos: &mut usize, min: u8, out: &mut Vec<u8>) -> R<()> {
         self.operand(t, pos, out)?;
         // an operand right after another, with no operator between (`GetWeaponItemMod 2 W 2`,
         // one argument too many; `Timer GetSecondsPassed`, a missing `+`): the GECK writes it
         // as one more operand
-        while matches!(t.get(*pos), Some(Tok::Num(_) | Tok::Ident(_))) {
+        while let Some(tok @ (Tok::Num(_) | Tok::Ident(_))) = t.get(*pos) {
+            self.warn(format!("no operator before {}", tok.text()));
             self.operand(t, pos, out)?;
         }
         while let Some(Tok::Op(op)) = t.get(*pos) {
@@ -1192,7 +1485,7 @@ impl Compiler<'_> {
         Ok(())
     }
 
-    fn operand(&mut self, t: &[Tok], pos: &mut usize, out: &mut Vec<u8>) -> R<()> {
+    fn operand_at(&mut self, t: &[Tok], pos: &mut usize, out: &mut Vec<u8>) -> R<()> {
         let tok = t.get(*pos).ok_or("expression ends early")?.clone();
         *pos += 1;
         match &tok {
@@ -1226,7 +1519,7 @@ impl Compiler<'_> {
                         .to_string();
                     *pos += 2;
                     if let Some(cmd) = self.env.command(&member).cloned() {
-                        let r = self.ref_for(name)?;
+                        let r = self.caller(name)?;
                         out.push(b'r');
                         push_u16(out, r);
                         return self.call(&cmd, t, pos, out);
@@ -1348,14 +1641,56 @@ impl Compiler<'_> {
     }
 }
 
+const NEEDS_SCN: &str = "You need to start scripts with \"scriptname ScriptName\".";
+
+/// The GECK's "Missing parameter": fewer arguments than the command has required parameters.
+/// Counted, not matched by position: a format string's optional variables come before a
+/// required parameter (`sv_Count "%z" sText`: the format, its variables, then the string
+/// variable), and how many variables there are depends on the format.
+pub(crate) fn missing_argument(cmd: &Command, given: usize) -> R<()> {
+    let Some((i, p)) = cmd
+        .params
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| !p.optional)
+        .nth(given)
+    else {
+        return Ok(());
+    };
+    let label = match p.label.trim() {
+        "" => paramtypes::accepts(p.type_id).map_or_else(|| format!("{}", i + 1), |a| a.0.into()),
+        l => l.to_string(),
+    };
+    Err(format!("missing parameter {label} of {}", cmd.name))
+}
+
+fn invalid_ref(name: &str) -> String {
+    format!(
+        "Invalid reference '{name}' (only object references and reference variables are \
+         allowed in this context)."
+    )
+}
+
+pub(crate) fn mismatched(line: usize) -> String {
+    format!("Mismatched if/else/endif block starting on line {line}.")
+}
+
+fn unclosed_loop(l: &LoopFrame) -> String {
+    format!(
+        "{} without matching loop starting on line {}.",
+        l.name, l.line
+    )
+}
+
 fn name_of(t: &[Tok]) -> R<&str> {
     t.get(1)
         .and_then(Tok::ident)
         .ok_or_else(|| "expected a variable name".into())
 }
 
-/// Split argument tokens on commas and spaces; `-` before a number joins it.
-fn split_args(t: &[Tok]) -> R<Vec<Vec<Tok>>> {
+/// Split argument tokens on commas and spaces; `-` before a number joins it. The flag says
+/// whether a `*` ended them early.
+fn split_args(t: &[Tok]) -> R<(Vec<Vec<Tok>>, bool)> {
     let mut args = Vec::new();
     let mut i = 0;
     while i < t.len() {
@@ -1387,7 +1722,7 @@ fn split_args(t: &[Tok]) -> R<Vec<Vec<Tok>>> {
             }
             // a `*` where an argument would start ends the arguments, and the GECK drops the
             // rest (`ApplyImageSpaceModifier SomeISFX *`, `AddItem Caps001 200 * Q.iCount`)
-            Tok::Op(o) if o == "*" => break,
+            Tok::Op(o) if o == "*" => return Ok((args, true)),
             Tok::Op(o) => return Err(format!("unexpected {o} in arguments")),
             tok => {
                 args.push(vec![tok.clone()]);
@@ -1395,5 +1730,17 @@ fn split_args(t: &[Tok]) -> R<Vec<Vec<Tok>>> {
             }
         }
     }
-    Ok(args)
+    Ok((args, false))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn messages_stay_on_one_line() {
+        assert_eq!(super::escape("bad \"a\nb\"\t"), "bad \"a\\nb\"\\t");
+        assert_eq!(
+            super::escape("unexpected \n12 here"),
+            "unexpected end of line here"
+        );
+    }
 }
