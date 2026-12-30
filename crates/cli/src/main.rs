@@ -1,6 +1,7 @@
 use anyhow::Result;
 
 mod index;
+mod newscripts;
 use clap::{Parser, Subcommand};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -541,6 +542,11 @@ fn compile(
         if !masters_now.iter().any(|m| m.eq_ignore_ascii_case(e)) && !e.eq_ignore_ascii_case(&name)
         {
             extras.push((e.clone(), geckcmp_esp::Plugin::load(find(e)?)?));
+        }
+    }
+    if let Some(d) = scripts {
+        for (id, fid) in newscripts::create_missing(&mut current, &name, d, &find, &extras)? {
+            println!("created {id} {fid:08X}");
         }
     }
     let mut rewritten = std::collections::BTreeSet::new();
