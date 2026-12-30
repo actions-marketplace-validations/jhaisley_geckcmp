@@ -1255,7 +1255,7 @@ impl Compiler<'_> {
             0x08 => {
                 // the GECK reads only the first letter: `GetAngle zang` is `GetAngle Z`
                 let axis = text.bytes().next().map(|b| b.to_ascii_lowercase());
-                if !matches!(axis, Some(b'x' | b'y' | b'z')) {
+                if !matches!(axis, Some(b'x'..=b'z')) {
                     let label = slot
                         .map(|s| s.label.trim())
                         .filter(|l| !l.is_empty())
